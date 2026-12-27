@@ -1,0 +1,16 @@
+{
+    "configurations": [
+        {
+            "name": "Ninja GCC",
+            "compilerPath": "g++.exe",
+            "compileCommands": "${workspaceFolder}/build-ninja/compile_commands.json",
+            "includePath": [
+                "${workspaceFolder}",
+                "${workspaceFolder}/../clob-engine/include"
+            ],
+            "cppStandard": "c++20",
+            "intelliSenseMode": "windows-gcc-x64"
+        }
+    ],
+    "version": 4
+}
