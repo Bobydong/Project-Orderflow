@@ -1,0 +1,217 @@
+#include "book_replay.hpp"
+#include "decoder.hpp"
+#include "framer.hpp"
+#include "printer.hpp"
+
+#include <cstdint>
+#include <fstream>
+#include <iostream>
+#include <vector>
+
+int main(int argc, char* argv[]) {
+    if (argc != 2) {
+        std::cerr << "Usage: itch_parser <uncompressed-file>\n";
+        return 1;
+    }
+
+    std::ifstream input(argv[1], std::ios::binary);
+    if (!input) {
+        std::cerr << "Cannot open input file: " << argv[1] << '\n';
+        return 1;
+    }
+
+    // Keep one payload buffer and reuse its storage between records.
+    BookReplay replay;
+    std::cout << "Replay mode: NVDA A/F insertions only; E/C/X/D/U updates are not applied yet\n";
+    std::vector<char> payload;
+    std::uint64_t records = 0;
+    std::uint64_t system_events = 0;
+    std::uint64_t stock_directories = 0;
+    std::uint64_t add_orders = 0;
+    std::uint64_t attributed_add_orders = 0;
+    std::uint64_t order_executions = 0;
+    std::uint64_t priced_order_executions = 0;
+    std::uint64_t order_cancels = 0;
+    std::uint64_t order_deletes = 0;
+    std::uint64_t order_replacements = 0;
+    std::uint64_t skipped = 0;
+    bool last_was_end_event = false;
+    // Decode every supported message; print a few examples per non-system type.
+    constexpr std::uint64_t preview_limit = 3;
+
+    while (true) {
+        const FrameResult result = read_frame(input, payload, records + 1);
+        if (result == FrameResult::end_of_file) {
+            // Session interpretation belongs here, not in the framer.
+            if (last_was_end_event) {
+                std::cout << "\nReached EOF after End of Messages (no BinaryFILE terminator)\n";
+                break;
+            }
+            std::cerr << "Incomplete length prefix, read error, or unexpected EOF at record "
+                      << records + 1 << '\n';
+            return 1;
+        }
+        if (result == FrameResult::session_end) {
+            std::cout << "\nFound the BinaryFILE session terminator\n";
+            break;
+        }
+        if (result == FrameResult::error) return 1;
+
+        const auto length = payload.size();
+        ++records;
+
+        // Dispatch: choose a decoder based on the first payload byte.
+        last_was_end_event = false;
+        if (payload[0] == 'S') {
+            SystemEvent event;
+            if (!decode_system_event(payload, event)) {
+                std::cerr << "System Event decoding failed at record " << records << '\n';
+                return 1;
+            }
+            std::cout << "\nRecord: " << records << "\nPayload length: " << length
+                      << " bytes\nMessage type: S\n";
+            print_system_event(event);
+            ++system_events;
+            last_was_end_event = event.event_code == 'C';
+        } else if (payload[0] == 'R') {
+            StockDirectory stock;
+            if (!decode_stock_directory(payload, stock)) {
+                std::cerr << "Stock Directory decoding failed at record " << records << '\n';
+                return 1;
+            }
+            const bool was_tracking = replay.stock_locate().has_value();
+            if (!replay.on_stock_directory(stock)) {
+                std::cerr << "Directory replay failed at record " << records << '\n';
+                return 1;
+            }
+            if (!was_tracking && replay.stock_locate()) {
+                std::cout << "\nTracking NVDA at stock locate " << *replay.stock_locate() << '\n';
+                print_stock_directory(stock);
+            }
+            ++stock_directories;
+            if (stock_directories <= preview_limit) {
+                std::cout << "\nRecord: " << records << "\nPayload length: " << length
+                          << " bytes\nMessage type: R\n";
+                print_stock_directory(stock);
+            }
+        } else if (payload[0] == 'A') {
+            AddOrder order;
+            if (!decode_add_order(payload, order)) {
+                std::cerr << "Add Order decoding failed at record " << records << '\n';
+                return 1;
+            }
+            if (!replay.on_add_order(order)) {
+                std::cerr << "Add Order replay failed at record " << records << '\n';
+                return 1;
+            }
+            ++add_orders;
+            if (replay.tracks(order.header) && replay.add_orders() <= preview_limit) {
+                std::cout << "\nRecord: " << records << "\nPayload length: " << length
+                          << " bytes\nMessage type: A\n";
+                print_add_order(order);
+            }
+        } else if (payload[0] == 'F') {
+            AttributedAddOrder event;
+            if (!decode_attributed_add_order(payload, event)) {
+                std::cerr << "Attributed Add Order decoding failed at record " << records << '\n';
+                return 1;
+            }
+            if (!replay.on_attributed_add_order(event)) {
+                std::cerr << "Attributed Add Order replay failed at record " << records << '\n';
+                return 1;
+            }
+            ++attributed_add_orders;
+            if (replay.tracks(event.order.header) && replay.attributed_add_orders() <= preview_limit) {
+                std::cout << "\nRecord: " << records << "\nPayload length: " << length
+                          << " bytes\nMessage type: F\n";
+                print_attributed_add_order(event);
+            }
+        } else if (payload[0] == 'E') {
+            OrderExecuted event;
+            if (!decode_order_executed(payload, event)) {
+                std::cerr << "Order Executed decoding failed at record " << records << '\n';
+                return 1;
+            }
+            ++order_executions;
+            if (order_executions <= preview_limit) {
+                std::cout << "\nRecord: " << records << "\nPayload length: " << length
+                          << " bytes\nMessage type: E\n";
+                print_order_executed(event);
+            }
+        } else if (payload[0] == 'C') {
+            OrderExecutedWithPrice event;
+            if (!decode_order_executed_with_price(payload, event)) {
+                std::cerr << "Order Executed With Price decoding failed at record " << records << '\n';
+                return 1;
+            }
+            ++priced_order_executions;
+            if (priced_order_executions <= preview_limit) {
+                std::cout << "\nRecord: " << records << "\nPayload length: " << length
+                          << " bytes\nMessage type: C\n";
+                print_order_executed_with_price(event);
+            }
+        } else if (payload[0] == 'X') {
+            OrderCancel event;
+            if (!decode_order_cancel(payload, event)) {
+                std::cerr << "Order Cancel decoding failed at record " << records << '\n';
+                return 1;
+            }
+            ++order_cancels;
+            if (order_cancels <= preview_limit) {
+                std::cout << "\nRecord: " << records << "\nPayload length: " << length
+                          << " bytes\nMessage type: X\n";
+                print_order_cancel(event);
+            }
+        } else if (payload[0] == 'D') {
+            OrderDelete event;
+            if (!decode_order_delete(payload, event)) {
+                std::cerr << "Order Delete decoding failed at record " << records << '\n';
+                return 1;
+            }
+            ++order_deletes;
+            if (order_deletes <= preview_limit) {
+                std::cout << "\nRecord: " << records << "\nPayload length: " << length
+                          << " bytes\nMessage type: D\n";
+                print_order_delete(event);
+            }
+        } else if (payload[0] == 'U') {
+            OrderReplace event;
+            if (!decode_order_replace(payload, event)) {
+                std::cerr << "Order Replace decoding failed at record " << records << '\n';
+                return 1;
+            }
+            ++order_replacements;
+            if (order_replacements <= preview_limit) {
+                std::cout << "\nRecord: " << records << "\nPayload length: " << length
+                          << " bytes\nMessage type: U\n";
+                print_order_replace(event);
+            }
+        } else {
+            // Framed successfully, but fields for this type are not decoded yet.
+            ++skipped;
+        }
+    }
+
+    std::cout << "\nRecords read: " << records << '\n';
+    std::cout << "System Events decoded: " << system_events << '\n';
+    std::cout << "Stock Directories decoded: " << stock_directories << '\n';
+    std::cout << "Add Orders decoded: " << add_orders << '\n';
+    std::cout << "Attributed Add Orders decoded: " << attributed_add_orders << '\n';
+    std::cout << "Order Executed messages decoded: " << order_executions << '\n';
+    std::cout << "Order Executed With Price messages decoded: " << priced_order_executions << '\n';
+    std::cout << "Order Cancels decoded: " << order_cancels << '\n';
+    std::cout << "Order Deletes decoded: " << order_deletes << '\n';
+    std::cout << "Order Replacements decoded: " << order_replacements << '\n';
+    std::cout << "Other messages skipped: " << skipped << '\n';
+    if (replay.stock_locate()) {
+        std::cout << "\nNVDA stock locate: " << *replay.stock_locate() << '\n';
+        std::cout << "NVDA A insertions: " << replay.add_orders() << '\n';
+        std::cout << "NVDA F insertions: " << replay.attributed_add_orders() << '\n';
+        std::cout << "NVDA stored orders (insertions only): "
+                  << replay.add_orders() + replay.attributed_add_orders() << '\n';
+        std::cout << "These are insertion totals, not current remaining orders or liquidity\n";
+    } else {
+        std::cout << "\nNVDA was not found in the directory messages\n";
+    }
+    return 0;
+}

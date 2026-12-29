@@ -1,21 +1,32 @@
 cmake_minimum_required(VERSION 3.16)
 project(ProjectOrderflow LANGUAGES CXX)
 
-# Let editors use the same include paths and compiler flags as the build.
+# Let editors use the same compiler settings as the build.
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 set(CLOB_ENGINE_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../clob-engine"
-    CACHE PATH "Path to the clob-engine source checkout")
+    CACHE PATH "Path to the clob-engine checkout")
 if(NOT EXISTS "${CLOB_ENGINE_SOURCE_DIR}/CMakeLists.txt")
-    message(FATAL_ERROR "clob-engine was not found. Set CLOB_ENGINE_SOURCE_DIR to its source directory.")
+    message(FATAL_ERROR "Set CLOB_ENGINE_SOURCE_DIR to the clob-engine checkout.")
 endif()
-
-# Prevent the dependency from downloading Google Benchmark at configure time.
 set(BUILD_BENCHMARKS OFF CACHE BOOL "Build clob-engine benchmarks" FORCE)
 add_subdirectory("${CLOB_ENGINE_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/clob-engine" EXCLUDE_FROM_ALL)
 
-add_executable(my_app main.cpp)
-target_link_libraries(my_app PRIVATE clob)
+add_library(book_replay src/book_replay.cpp)
+target_include_directories(book_replay PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_compile_features(book_replay PUBLIC cxx_std_20)
+target_link_libraries(book_replay PUBLIC clob)
+
+add_executable(itch_parser
+    src/parser.cpp
+    src/framer.cpp
+    src/decoder.cpp
+    src/printer.cpp
+)
+target_compile_features(itch_parser PRIVATE cxx_std_20)
+target_link_libraries(itch_parser PRIVATE book_replay)
 
 enable_testing()
-add_test(NAME clob_integration COMMAND my_app)
+add_executable(book_replay_tests tests/book_replay_tests.cpp)
+target_link_libraries(book_replay_tests PRIVATE book_replay)
+add_test(NAME nvda_insertions COMMAND book_replay_tests)
