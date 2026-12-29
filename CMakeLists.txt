@@ -13,7 +13,7 @@ set(BUILD_BENCHMARKS OFF CACHE BOOL "Build clob-engine benchmarks" FORCE)
 add_subdirectory("${CLOB_ENGINE_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/clob-engine" EXCLUDE_FROM_ALL)
 
 add_library(book_replay src/book_replay.cpp)
-target_include_directories(book_replay PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_include_directories(book_replay PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/lib")
 target_compile_features(book_replay PUBLIC cxx_std_20)
 target_link_libraries(book_replay PUBLIC clob)
 

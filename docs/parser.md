@@ -27,26 +27,33 @@ The input may have a `.txt` extension, but its contents are binary. The current 
 ## 1. The files and their responsibilities
 
 ```text
+lib/
+??? messages.hpp    Decoded message structures
+??? book_replay.hpp NVDA selection and insertion-replay interface
+??? framer.hpp      Record-reading interface and result enum
+??? decoder.hpp     Public decoding function declarations
+??? printer.hpp     Preview-printing function declarations
+
 src/
-├── messages.hpp    Decoded message structures
-├── book_replay.hpp NVDA selection and insertion-replay interface
-├── book_replay.cpp NVDA A/F insertions into the passive clob order book
-├── framer.hpp      Record-reading interface and result enum
-├── framer.cpp      BinaryFILE length-prefix and payload reading
-├── decoder.hpp     Public decoding function declarations
-├── decoder.cpp     Layout validation and field extraction
-├── printer.hpp     Preview-printing function declarations
-├── printer.cpp     Human-readable output formatting
-└── parser.cpp      main(), dispatch, counters, and session handling
+??? book_replay.cpp NVDA A/F insertions into the passive clob order book
+??? framer.cpp      BinaryFILE length-prefix and payload reading
+??? decoder.cpp     Layout validation and field extraction
+??? printer.cpp     Human-readable output formatting
+??? parser.cpp      main(), dispatch, counters, and session handling
 ```
+
+Headers live in the root `lib/` directory; implementations live in `src/`.
+CMake exposes `lib/` as a public include directory on `book_replay`, so the parser
+and replay tests inherit that search path. Includes such as `#include "decoder.hpp"`
+continue to work without adding relative directory paths to the source code.
 
 | File | Main question it answers |
 |---|---|
-| [messages.hpp](../src/messages.hpp) | What C++ values represent a decoded message? |
-| [book_replay.hpp](../src/book_replay.hpp), [book_replay.cpp](../src/book_replay.cpp) | Which decoded adds belong to NVDA, and how are they inserted? |
-| [framer.hpp](../src/framer.hpp), [framer.cpp](../src/framer.cpp) | Which bytes belong to the next message? |
-| [decoder.hpp](../src/decoder.hpp), [decoder.cpp](../src/decoder.cpp) | What do those payload bytes mean? |
-| [printer.hpp](../src/printer.hpp), [printer.cpp](../src/printer.cpp) | How should the decoded values appear in the terminal? |
+| [messages.hpp](../lib/messages.hpp) | What C++ values represent a decoded message? |
+| [book_replay.hpp](../lib/book_replay.hpp), [book_replay.cpp](../src/book_replay.cpp) | Which decoded adds belong to NVDA, and how are they inserted? |
+| [framer.hpp](../lib/framer.hpp), [framer.cpp](../src/framer.cpp) | Which bytes belong to the next message? |
+| [decoder.hpp](../lib/decoder.hpp), [decoder.cpp](../src/decoder.cpp) | What do those payload bytes mean? |
+| [printer.hpp](../lib/printer.hpp), [printer.cpp](../src/printer.cpp) | How should the decoded values appear in the terminal? |
 | [parser.cpp](../src/parser.cpp) | Which component should run next, and when is the session complete? |
 
 ### Why separate headers and source files?
@@ -726,7 +733,7 @@ The public helpers assume the caller dispatches correctly. If decoding is later 
 
 ### Current NVDA insertion stage
 
-[BookReplay](../src/book_replay.hpp) is the first stateful consumer. Its methods return success or failure, including success when an unrelated security was intentionally ignored:
+[BookReplay](../lib/book_replay.hpp) is the first stateful consumer. Its methods return success or failure, including success when an unrelated security was intentionally ignored:
 
 - `on_stock_directory()` compares the full padded symbol against `NVDA    ` and remembers the directory's nonzero locate. It rejects conflicting mappings within the session.
 - `on_add_order()` checks the symbol and locate, converts the side to `clob::Side`, and calls `book_.add_order()` with the existing fixed-point price, reference, and quantity.
@@ -761,9 +768,9 @@ Decoded structs remain local to dispatch branches. Matching NVDA `A/F` values ar
 
 For a first pass, read these files in order:
 
-1. [messages.hpp](../src/messages.hpp): understand what values each decoder produces.
-2. [framer.hpp](../src/framer.hpp), then [framer.cpp](../src/framer.cpp): understand the record envelope and four outcomes.
-3. [decoder.hpp](../src/decoder.hpp), then [decoder.cpp](../src/decoder.cpp): follow the endian helper and one decoder at a time.
+1. [messages.hpp](../lib/messages.hpp): understand what values each decoder produces.
+2. [framer.hpp](../lib/framer.hpp), then [framer.cpp](../src/framer.cpp): understand the record envelope and four outcomes.
+3. [decoder.hpp](../lib/decoder.hpp), then [decoder.cpp](../src/decoder.cpp): follow the endian helper and one decoder at a time.
 4. [parser.cpp](../src/parser.cpp): connect framing, dispatch, counters, and session handling.
 5. [printer.cpp](../src/printer.cpp): inspect how decoded values become display text.
 
