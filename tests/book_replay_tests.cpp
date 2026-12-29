@@ -31,6 +31,9 @@ int main() {
 
         AttributedAddOrder ask{{{7, 0, 2}, 1002, 'S', 50, nvda, 1152000}, {'T','E','S','T'}};
         check(replay.on_attributed_add_order(ask), "NVDA F insertion failed");
+        check(replay.find_order(1002) && replay.find_order(1002)->attribution == ask.attribution,
+              "Attributed insertion lost its MPID");
+        check(replay.active_orders() == 2, "Wrong active order count after A/F");
         const auto* best_bid = replay.book().best_order(clob::Side::BUY);
         const auto* best_ask = replay.book().best_order(clob::Side::SELL);
         check(best_bid && best_bid->id == 1001 && best_bid->price == 1151200 && best_bid->size == 100,

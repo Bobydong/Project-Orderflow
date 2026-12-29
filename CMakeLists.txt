@@ -30,3 +30,7 @@ enable_testing()
 add_executable(book_replay_tests tests/book_replay_tests.cpp)
 target_link_libraries(book_replay_tests PRIVATE book_replay)
 add_test(NAME nvda_insertions COMMAND book_replay_tests)
+
+add_executable(book_replay_updates_tests tests/book_replay_updates_tests.cpp)
+target_link_libraries(book_replay_updates_tests PRIVATE book_replay)
+add_test(NAME nvda_order_updates COMMAND book_replay_updates_tests)

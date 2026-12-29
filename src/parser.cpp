@@ -22,7 +22,7 @@ int main(int argc, char* argv[]) {
 
     // Keep one payload buffer and reuse its storage between records.
     BookReplay replay;
-    std::cout << "Replay mode: NVDA A/F insertions only; E/C/X/D/U updates are not applied yet\n";
+    std::cout << "Replay mode: NVDA displayed-order updates (A/F/E/C/X/D/U)\n";
     std::vector<char> payload;
     std::uint64_t records = 0;
     std::uint64_t system_events = 0;
@@ -132,8 +132,12 @@ int main(int argc, char* argv[]) {
                 std::cerr << "Order Executed decoding failed at record " << records << '\n';
                 return 1;
             }
+            if (!replay.on_order_executed(event)) {
+                std::cerr << "Order Executed replay failed at record " << records << '\n';
+                return 1;
+            }
             ++order_executions;
-            if (order_executions <= preview_limit) {
+            if (replay.tracks(event.header) && replay.order_executions() <= preview_limit) {
                 std::cout << "\nRecord: " << records << "\nPayload length: " << length
                           << " bytes\nMessage type: E\n";
                 print_order_executed(event);
@@ -144,8 +148,12 @@ int main(int argc, char* argv[]) {
                 std::cerr << "Order Executed With Price decoding failed at record " << records << '\n';
                 return 1;
             }
+            if (!replay.on_order_executed_with_price(event)) {
+                std::cerr << "Order Executed With Price replay failed at record " << records << '\n';
+                return 1;
+            }
             ++priced_order_executions;
-            if (priced_order_executions <= preview_limit) {
+            if (replay.tracks(event.execution.header) && replay.priced_order_executions() <= preview_limit) {
                 std::cout << "\nRecord: " << records << "\nPayload length: " << length
                           << " bytes\nMessage type: C\n";
                 print_order_executed_with_price(event);
@@ -156,8 +164,12 @@ int main(int argc, char* argv[]) {
                 std::cerr << "Order Cancel decoding failed at record " << records << '\n';
                 return 1;
             }
+            if (!replay.on_order_cancel(event)) {
+                std::cerr << "Order Cancel replay failed at record " << records << '\n';
+                return 1;
+            }
             ++order_cancels;
-            if (order_cancels <= preview_limit) {
+            if (replay.tracks(event.header) && replay.order_cancels() <= preview_limit) {
                 std::cout << "\nRecord: " << records << "\nPayload length: " << length
                           << " bytes\nMessage type: X\n";
                 print_order_cancel(event);
@@ -168,8 +180,12 @@ int main(int argc, char* argv[]) {
                 std::cerr << "Order Delete decoding failed at record " << records << '\n';
                 return 1;
             }
+            if (!replay.on_order_delete(event)) {
+                std::cerr << "Order Delete replay failed at record " << records << '\n';
+                return 1;
+            }
             ++order_deletes;
-            if (order_deletes <= preview_limit) {
+            if (replay.tracks(event.header) && replay.order_deletes() <= preview_limit) {
                 std::cout << "\nRecord: " << records << "\nPayload length: " << length
                           << " bytes\nMessage type: D\n";
                 print_order_delete(event);
@@ -180,8 +196,12 @@ int main(int argc, char* argv[]) {
                 std::cerr << "Order Replace decoding failed at record " << records << '\n';
                 return 1;
             }
+            if (!replay.on_order_replace(event)) {
+                std::cerr << "Order Replace replay failed at record " << records << '\n';
+                return 1;
+            }
             ++order_replacements;
-            if (order_replacements <= preview_limit) {
+            if (replay.tracks(event.header) && replay.order_replacements() <= preview_limit) {
                 std::cout << "\nRecord: " << records << "\nPayload length: " << length
                           << " bytes\nMessage type: U\n";
                 print_order_replace(event);
@@ -207,9 +227,12 @@ int main(int argc, char* argv[]) {
         std::cout << "\nNVDA stock locate: " << *replay.stock_locate() << '\n';
         std::cout << "NVDA A insertions: " << replay.add_orders() << '\n';
         std::cout << "NVDA F insertions: " << replay.attributed_add_orders() << '\n';
-        std::cout << "NVDA stored orders (insertions only): "
-                  << replay.add_orders() + replay.attributed_add_orders() << '\n';
-        std::cout << "These are insertion totals, not current remaining orders or liquidity\n";
+        std::cout << "NVDA E executions: " << replay.order_executions() << '\n';
+        std::cout << "NVDA C executions: " << replay.priced_order_executions() << '\n';
+        std::cout << "NVDA X cancellations: " << replay.order_cancels() << '\n';
+        std::cout << "NVDA D deletions: " << replay.order_deletes() << '\n';
+        std::cout << "NVDA U replacements: " << replay.order_replacements() << '\n';
+        std::cout << "NVDA active orders: " << replay.active_orders() << '\n';
     } else {
         std::cout << "\nNVDA was not found in the directory messages\n";
     }

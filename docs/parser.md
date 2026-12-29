@@ -2,7 +2,7 @@
 
 This guide explains the current C++ parser file by file, then follows a record from its bytes on disk to a decoded message. It is intended to be read alongside the source as the project develops.
 
-The application reads an **already decompressed Nasdaq historical BinaryFILE**. It frames each record, decodes the supported ITCH message types into C++ structs, prints a limited preview, and reports counts. The first replay stage now retains NVIDIA (`NVDA`) `A` and `F` insertions in the passive `clob::order_book`. Executions, cancellations, deletions, and replacements are decoded but are not applied to that book yet. Its stored quantities therefore do not represent current remaining liquidity.
+The application reads an **already decompressed Nasdaq historical BinaryFILE**. It frames each record, decodes the supported ITCH message types into C++ structs, prints a limited preview, and reports counts. The replay layer reconstructs NVIDIA (`NVDA`) displayed orders by applying `A`, `F`, `E`, `C`, `X`, `D`, and `U` events to the passive `clob::order_book`. A parallel active-reference map validates remaining quantities and preserves replacement metadata. Each successful update leaves both structures describing the same active orders.
 
 The input may have a `.txt` extension, but its contents are binary. The current executable does not decompress `.gz` files, use zlib, or require PowerShell scripts.
 
@@ -28,18 +28,22 @@ The input may have a `.txt` extension, but its contents are binary. The current 
 
 ```text
 lib/
-??? messages.hpp    Decoded message structures
-??? book_replay.hpp NVDA selection and insertion-replay interface
-??? framer.hpp      Record-reading interface and result enum
-??? decoder.hpp     Public decoding function declarations
-??? printer.hpp     Preview-printing function declarations
+|-- messages.hpp    Decoded message structures
+|-- book_replay.hpp NVDA replay interface, tracked order state, and counters
+|-- framer.hpp      Record-reading interface and result enum
+|-- decoder.hpp     Public decoding function declarations
+`-- printer.hpp     Preview-printing function declarations
 
 src/
-??? book_replay.cpp NVDA A/F insertions into the passive clob order book
-??? framer.cpp      BinaryFILE length-prefix and payload reading
-??? decoder.cpp     Layout validation and field extraction
-??? printer.cpp     Human-readable output formatting
-??? parser.cpp      main(), dispatch, counters, and session handling
+|-- book_replay.cpp Passive NVDA order-book updates and validation
+|-- framer.cpp      BinaryFILE length-prefix and payload reading
+|-- decoder.cpp     Layout validation and field extraction
+|-- printer.cpp     Human-readable output formatting
+`-- parser.cpp      main(), dispatch, counters, and session handling
+
+tests/
+|-- book_replay_tests.cpp         Selection and insertion tests
+`-- book_replay_updates_tests.cpp Executions, removals, replacement, and rejection tests
 ```
 
 Headers live in the root `lib/` directory; implementations live in `src/`.
@@ -50,7 +54,7 @@ continue to work without adding relative directory paths to the source code.
 | File | Main question it answers |
 |---|---|
 | [messages.hpp](../lib/messages.hpp) | What C++ values represent a decoded message? |
-| [book_replay.hpp](../lib/book_replay.hpp), [book_replay.cpp](../src/book_replay.cpp) | Which decoded adds belong to NVDA, and how are they inserted? |
+| [book_replay.hpp](../lib/book_replay.hpp), [book_replay.cpp](../src/book_replay.cpp) | Which decoded events belong to NVDA, and how do they change active orders? |
 | [framer.hpp](../lib/framer.hpp), [framer.cpp](../src/framer.cpp) | Which bytes belong to the next message? |
 | [decoder.hpp](../lib/decoder.hpp), [decoder.cpp](../src/decoder.cpp) | What do those payload bytes mean? |
 | [printer.hpp](../lib/printer.hpp), [printer.cpp](../src/printer.cpp) | How should the decoded values appear in the terminal? |
@@ -107,11 +111,11 @@ target_compile_features(itch_parser PRIVATE cxx_std_20)
 
 Headers are included by these source files; they do not need separate executable targets. `CMAKE_EXPORT_COMPILE_COMMANDS` also produces a compilation database for editor tooling when using Ninja. The executable additionally links the `book_replay` library, which links `clob` from the sibling `../clob-engine` checkout. Set `CLOB_ENGINE_SOURCE_DIR` during CMake configuration for another checkout location. Upstream benchmarks and their dependency download are disabled. The current target has no zlib dependency.
 
-Build and run the focused C++ replay test with:
+Build and run both focused C++ replay tests with:
 
 ```powershell
-cmake --build build-ninja --target book_replay_tests
-ctest --test-dir build-ninja --output-on-failure -R '^nvda_insertions$' --no-tests=error
+cmake --build build-ninja --target book_replay_tests book_replay_updates_tests
+ctest --test-dir build-ninja --output-on-failure -R '^nvda_(insertions|order_updates)$' --no-tests=error
 ```
 
 After changing source code, the normal cycle is simply build, then run. CMake generates the build instructions, Ninja executes them, and GCC compiles and links the C++ code.
@@ -135,12 +139,12 @@ decode_...(payload, output_struct)
         │
         │ Validated layout and owning C++ field values
         ▼
-Increment the relevant counter and optionally print a preview
+Apply NVDA order events, increment counters, and optionally print a preview
         │
         └── Repeat until an accepted session ending or an error
 ```
 
-**Framing** identifies the message boundaries. **Decoding** interprets fields inside those boundaries. **Dispatch** selects the right decoder. A future **replay consumer** will use the decoded fields to update an order book.
+**Framing** identifies the message boundaries. **Decoding** interprets fields inside those boundaries. **Dispatch** selects the right decoder. The **replay consumer**, `BookReplay`, uses the decoded order events to update retained NVDA state.
 
 Messages are separate records, but their meaning can depend on earlier records. A deletion, for example, refers to an order previously added.
 
@@ -465,7 +469,7 @@ It does not call the public `decode_add_order()` directly, because that function
 
 `decode_order_executed()` checks the size and delegates the common execution fields to `decode_order_executed_fields()`.
 
-An order reference identifies an order; a match number identifies an execution. Several executions can refer to the same order. This message does not carry an explicit execution-price field, so interpreting its price during replay requires the order's stored state.
+An order reference identifies an order; a match number identifies an execution. Several executions can refer to the same order. This message does not carry an explicit execution-price field. Replay uses the reference to find the existing order, subtracts executed shares, and removes the order if its remaining quantity reaches zero.
 
 ### C: Order Executed with Price, 36 bytes
 
@@ -478,7 +482,7 @@ An order reference identifies an order; a match number identifies an execution. 
 
 `decode_order_executed_with_price()` validates the size and printable flag, fills `event.execution` using the shared execution helper, then reads the extra fields.
 
-The printable flag concerns trade reporting and volume displays. A non-printable execution is still decoded and counted. When replay is added, its executed quantity still needs to reduce the order's remaining shares.
+The printable flag concerns trade reporting and volume displays. A non-printable execution is still decoded and counted. Replay subtracts its executed quantity even when the flag is `N`. Its explicit execution price is decoded and previewed but does not reprice the remaining displayed order.
 
 ### X: Order Cancel, 23 bytes
 
@@ -487,11 +491,11 @@ The printable flag concerns trade reporting and volume displays. A non-printable
 | 11 | 8 | `order_reference` |
 | 19 | 4 | `canceled_shares` |
 
-The canceled quantity is a reduction, not the new remaining quantity. A future book consumer will subtract it from the referenced order. The current decoder only extracts it.
+The canceled quantity is a reduction, not the new remaining quantity. The decoder extracts it; replay validates it against the referenced order, subtracts it, and removes an order whose quantity reaches zero.
 
 ### D: Order Delete, 19 bytes
 
-The only message-specific field is the eight-byte `order_reference` at offset 11. It identifies an order whose remaining displayed quantity should be removed during replay. There is no quantity field to decode.
+The only message-specific field is the eight-byte `order_reference` at offset 11. It identifies an order whose entire remaining displayed quantity is removed by replay. There is no quantity field to decode.
 
 ### U: Order Replace, 35 bytes
 
@@ -502,7 +506,7 @@ The only message-specific field is the eight-byte `order_reference` at offset 11
 | 27 | 4 | `shares` |
 | 31 | 4 | `price` |
 
-The replacement's shares are its new total displayed quantity. The new reference is used by subsequent updates. Side, symbol, and attribution are not repeated; a future replay component must retain those from the original order.
+The replacement's shares are its new total displayed quantity. The new reference is used by subsequent updates. Side, symbol, and attribution are not repeated. Replay copies the original side and attribution, with NVDA implicit in the selected book, and assigns the new reference, total quantity, and price. The replacement joins the back of its price level rather than retaining the original FIFO priority.
 
 ## 8. printer.hpp and printer.cpp: displaying values
 
@@ -587,15 +591,15 @@ if (payload[0] == 'A') {
 
 The type selects both the decoding function and the correct output structure. On failure, the decoder prints the field/layout diagnostic, and `main()` adds the message category and record number before returning one.
 
-After successful `R`, `A`, or `F` decoding, the application forwards the object to `BookReplay`. A directory with the padded symbol `NVDA    ` selects its locate dynamically. Only matching adds enter the book; other securities still contribute to the global decoder counts. Replay failures also stop the scan with a record-number diagnostic.
+After successful `R`, `A`, `F`, `E`, `C`, `X`, `D`, or `U` decoding, the application forwards the object to `BookReplay`. A directory with the padded symbol `NVDA    ` selects its locate dynamically. Only matching NVDA order events change the book; other securities still contribute to the global decoder counts. Replay failures stop the scan with a record-number diagnostic.
 
 ### Counts and preview limits
 
 The counters use `std::uint64_t`, which comfortably handles a large historical session. `preview_limit` is currently three.
 
 - Every successfully decoded `S` is printed.
-- For `A` and `F`, the first three NVDA insertions of each type are printed. Other securities are decoded and counted but do not receive add previews.
-- Other supported non-system types retain their first-three-message previews. The selected NVDA directory is additionally printed when discovered.
+- For each of `A/F/E/C/X/D/U`, the first three applied NVDA events of that type are printed. Other securities are decoded and counted but do not receive order-event previews.
+- Stock Directory retains its first-three-message preview. The selected NVDA directory is additionally printed when discovered.
 - All supported records are decoded and counted, including those beyond the preview limit.
 - An unsupported type increments `skipped` after its full payload has been read.
 
@@ -605,7 +609,7 @@ Unsupported payloads receive no type-specific checks, and their common headers a
 
 ### Completion and output
 
-After an accepted ending, the application prints global decoder totals and NVDA insertion totals if the symbol was found. The latter are historical insertions, not current active-order counts. A successful run returns zero; invalid arguments, file-open failure, framing failure, decoding failure, replay failure, or unexpected EOF return one.
+After an accepted ending, the application prints global decoder totals, counts of applied NVDA events by type, and `NVDA active orders`. Event counters are cumulative message counts; they are not share quantities or remaining-order counts. `active_orders()` reports the current number of entries in the replay map after all accepted events have been applied. A successful run returns zero; invalid arguments, file-open failure, framing failure, decoding failure, replay failure, or unexpected EOF return one.
 
 The current parser is single-threaded and processes records as quickly as it can. It does not sleep according to timestamps, display continuous progress, report throughput, or save decoded events to another file.
 
@@ -644,7 +648,7 @@ order_reference       = 42
 
 The header comes from the bytes at payload offsets 1 through 10. The order reference comes from offsets 11 through 18; its final byte is `0x2A`, decimal 42.
 
-The printer displays those values. The record and deletion counters both become one. This is a decoding example only: no actual order is looked up or deleted.
+The decoded struct contains those values. In the current CLI, the global record and deletion counters both become one, but this message is not previewed or applied: the tiny file has no NVDA directory entry, so the replay layer has not selected a target locate. This is a framing/decoding example rather than a complete replay input. Calling `print_order_delete()` directly with the decoded struct would display the values above.
 
 ### Second call to read_frame()
 
@@ -658,7 +662,8 @@ The file contains one message record plus a terminator, so `Records read` is one
 |---|---|---|
 | Input stream | `main()` | Until the application returns. |
 | Payload vector | `main()` | Reused for the full scan. |
-| Passive NVDA book | `BookReplay`, owned by `main()` | Retains inserted NVDA orders for the scan. |
+| Passive NVDA book | `BookReplay`, owned by `main()` | Retains price levels and active order queues. |
+| Active-reference map | `BookReplay` | Retains remaining quantity, side, price, and optional attribution for active orders. |
 | Decoded event struct | Its dispatch branch | Until that branch finishes. |
 | Fixed-size text arrays | Their decoded struct | Until the struct is destroyed. |
 | Printing string views | Temporary printing expressions | While the referenced struct is alive. |
@@ -671,7 +676,7 @@ There is no custom 4 MiB reader buffer in this version. The code requests one pr
 
 The two-byte prefix can represent payload lengths up to 65,535 bytes. The vector's logical payload size is bounded by that value, although its allocated capacity can be larger because of the container's growth strategy. The code never stores the entire multi-gigabyte file or the complete event history.
 
-Current decoded structs use integers and fixed arrays rather than dynamically allocated strings. Decoding does not intentionally allocate a new event object on the heap for every record. The passive book does allocate order and index storage for retained NVDA insertions. Because reduction and removal events are not applied yet, this initial replay stage grows with the total NVDA adds, including orders that have subsequently left the historical market.
+Current decoded structs use integers and fixed arrays rather than dynamically allocated strings. Decoding does not intentionally allocate a new event object on the heap for every record. The passive book and replay map allocate storage for active NVDA orders. Full fills, full cancellations, deletions, and replacements remove old metadata and passive-book entries. Storage therefore follows peak active state rather than retaining every historical add. The two representations intentionally duplicate some order fields so the replay layer can validate the passive library's preconditions.
 
 ## 12. Errors, validation, and current limits
 
@@ -687,13 +692,16 @@ Current decoded structs use integers and fixed arrays rather than dynamically al
 | An `S` code is unknown | Decoder | Return false. |
 | An `A` or `F` side is not `B`/`S` | Decoder | Return false. |
 | A `C` printable flag is not `Y`/`N` | Decoder | Return false. |
+| An NVDA update references an inactive order | Replay | Reject before mutation and report its reference. |
+| An NVDA reduction is zero or exceeds the remainder | Replay | Reject before calling the passive library. |
+| A replacement has zero shares or an already-active new reference | Replay | Preserve the original order and reject. |
 | A type has no decoder | Application | Count as skipped; its body is not validated. |
 
-Layout validation is not complete protocol or book validation. The decoder does not check every flag, timestamp range, price bound, quantity, reference relationship, or session transition. The initial NVDA replay additionally checks symbol/locate consistency, positive add quantities, valid sides, and duplicate insertions. It cannot yet validate execution relationships because it does not apply execution events.
+Layout validation is not complete protocol or book validation. The decoder does not check every flag, timestamp range, price bound, quantity, reference relationship, or session transition. NVDA replay additionally checks symbol/locate consistency, positive add quantities, valid sides, duplicate active references, missing update references, reduction bounds, and replacement constraints. It validates `C` printable flags even when invoked directly without the decoder. It does not retain a history of all past order IDs or validate every protocol/session invariant.
 
 The parser accepts uncompressed historical BinaryFILE input. It does not detect or decompress gzip, handle PCAP/network framing, calculate checksums, or verify archive integrity. Supplying a `.gz` file directly will not work.
 
-Before adding NVDA tracking, the parser refactor was checked against 38 small cases and a full-file output comparison for identical behavior. Those temporary checks are not a permanent parser test harness. A focused C++ test is now registered with CTest as `nvda_insertions`; [its source](../tests/book_replay_tests.cpp) checks routing, insertion fields, price-level depth, FIFO, duplicate rejection, and invalid replay input.
+Before adding NVDA tracking, the parser refactor was checked against 38 small cases and a full-file output comparison for identical behavior. Those temporary checks are not a permanent parser test harness. Two focused C++ tests are registered with CTest. `nvda_insertions` ([source](../tests/book_replay_tests.cpp)) checks routing, insertion fields, price-level depth, FIFO, attribution retention, and invalid insertion input. `nvda_order_updates` ([source](../tests/book_replay_updates_tests.cpp)) checks partial/full executions and cancellations, deletion, replacement metadata and priority, invalid-update state preservation, and cross-symbol isolation. Both use explicit runtime checks that remain active in Release builds.
 
 For the local `S101819-v50.txt` development dataset, the verified full scan reported:
 
@@ -711,7 +719,7 @@ Order Replacements decoded: 24444132
 Other messages skipped: 5388821
 ```
 
-These are reference observations for this dataset, not expected counts for every ITCH file. Successful decoding and framing do not prove full validity of skipped message bodies or correctness of a future reconstructed book.
+These are reference observations for this dataset, not expected counts for every ITCH file. Successful decoding and framing do not prove full validity of skipped message bodies. Replay correctness is also checked through deterministic state transitions and a full-session scan, but neither substitutes for a complete protocol/session validator.
 
 ## 13. Adding another decoder
 
@@ -731,38 +739,138 @@ The public helpers assume the caller dispatches correctly. If decoding is later 
 
 ## 14. Moving toward order-book replay
 
-### Current NVDA insertion stage
+`BookReplay` now applies the complete set of supported displayed-order updates for NVDA. The class operates on decoded structs; no changes to framing are needed when book behavior changes.
 
-[BookReplay](../lib/book_replay.hpp) is the first stateful consumer. Its methods return success or failure, including success when an unrelated security was intentionally ignored:
+### Selecting NVDA and routing events
 
-- `on_stock_directory()` compares the full padded symbol against `NVDA    ` and remembers the directory's nonzero locate. It rejects conflicting mappings within the session.
-- `on_add_order()` checks the symbol and locate, converts the side to `clob::Side`, and calls `book_.add_order()` with the existing fixed-point price, reference, and quantity.
-- `on_attributed_add_order()` inserts its nested `AddOrder` through the same path. MPID is still decoded and previewed, but is not retained by the passive library's order structure.
-- `book()` exposes a const reference for inspecting the inserted state. The focused test checks best orders, level quantities, and same-price FIFO through that interface.
+`on_stock_directory()` compares the eight-byte symbol against `NVDA    ` and remembers its nonzero stock-locate code for this session. It rejects conflicting directory mappings. The locate is discovered rather than hard-coded.
 
-An NVDA add before its directory, a symbol/locate mismatch, or a duplicate insertion fails rather than silently changing the book. This class handles one selected symbol and one session. It does not call `MatchingEngine` or generate trades.
+Adds must match both that locate and the symbol. Other updates do not carry the symbol, so they are routed by their header's locate before any reference lookup. An event for another locate is ignored successfully, even if its reference happens to match an NVDA order. If the target locate has not been discovered, update messages cannot be identified as NVDA and are ignored; supply a complete session including its directory records. A recognizable NVDA add before its directory is an error.
 
-The summary deliberately labels the mode and totals as **insertions only**. It does not present the resulting bid/ask state as the historical current market. Do not use it as a reconstructed book until reduction, deletion, and replacement handling has been added.
+The class supports one target symbol and one session. It does not automatically reset itself for another trading day.
 
-### Remaining state updates
+### Why there are two order-state structures
 
-The current supported order events are the core inputs for reconstructing displayed orders:
+The passive `clob::order_book` maintains ordered bid/ask price levels and FIFO queues. It provides `contains()`, `consume_order()`, `cancel_order()`, and `add_order()`, but it does not expose an arbitrary order's remaining quantity and metadata by reference.
 
-| Type | Future state update |
-|---|---|
-| `A`, `F` | Insert a new displayed order. |
-| `E`, `C` | Subtract executed shares; remove an empty order. |
-| `X` | Subtract canceled shares. |
-| `D` | Remove the remaining order. |
-| `U` | Remove the old reference and insert the replacement with retained metadata. |
+The replay layer therefore also maintains:
 
-`R` currently selects NVDA's locate; a broader symbol registry can be added later. `S` supplies session context. Other types, such as trading-status messages, can add useful market context even though they are not currently decoded.
+```cpp
+std::unordered_map<clob::OrderId, TrackedOrder> orders_;
+```
 
-The next replay methods should accept decoded execution, cancellation, deletion, and replacement structs. They will need order-reference lookup, remaining quantities, and consistency checks. Replay must preserve event order and retain the fields needed for later updates.
+The key is the current order reference. Its value is:
 
-Historical events describe outcomes that have already happened at the exchange. If a matching engine is integrated later, use a passive update path for reconstruction rather than generating fresh matches from historical adds and then also applying the reported executions.
+```cpp
+struct TrackedOrder {
+    clob::Order order;
+    std::optional<std::array<char, 4>> attribution;
+};
+```
 
-Decoded structs remain local to dispatch branches. Matching NVDA `A/F` values are copied into the passive book before those structs are discarded; other events currently affect only decoding, counters, and previews. Adding the remaining replay handlers is a separate step from implementing their already-existing decoders.
+`clob::Order` stores the reference, side, price, and remaining quantity. The optional attribution is absent for `A` and present for `F`, including any padding in the four original bytes. NVDA's identity is implicit in this single-symbol book, so it need not be copied into every map entry.
+
+The map serves two purposes:
+
+1. Establish the passive library's preconditions before changing state. `consume_order()` assumes that the reference exists and the positive reduction does not exceed the order's size; these conditions must be checked in Release builds too.
+2. Retain side and attribution when a `U` message supplies only new reference, quantity, and price.
+
+After each successful public replay call, the map and passive book describe the same active references and remaining quantities. Validation failures do not change either representation or increment applied-event counters.
+
+`book()` exposes a const reference for price-level and best-order inspection. `find_order(reference)` returns a pointer to retained metadata or null for an inactive reference. Treat that pointer as a short-lived observation and do not retain it across replay updates. `active_orders()` returns the map's entry count, not the sum of historical inserts.
+
+### A and F: insertion
+
+`on_add_order()` and `on_attributed_add_order()` share `insert_order()`, which filters the symbol/locate and checks positive quantity and valid side. It converts the side to `clob::Side` and preserves the ITCH fixed-point price.
+
+`insert_tracked_order()` then stages a metadata entry and calls `book_.add_order()`. An already-active reference is rejected. If passive-book insertion throws, the newly staged metadata is erased before the failure is reported. `F` stores its MPID in the map; the passive library itself does not have an attribution field.
+
+The `A` and `F` insertion counters increase only for successful NVDA adds. Replacements do not increment them.
+
+### E, C, and X: shared quantity reduction
+
+These events use the same `reduce_order()` helper:
+
+```text
+Find reference -> validate quantity -> consume passive order -> update metadata
+```
+
+The helper first filters the locate. For NVDA it requires an active metadata entry, a matching passive-book reference, and `0 < reduction <= remaining quantity`. An unknown reference, zero reduction, or excessive reduction fails before mutation.
+
+It then calls `book_.consume_order(reference, quantity)` and subtracts the same quantity from metadata. The library removes an order and its empty level when fully consumed. If the metadata quantity reaches zero, the helper erases that map entry too.
+
+| Replay method | Quantity consumed | Additional rule |
+|---|---|---|
+| `on_order_executed()` | `executed_shares` from `E`. | Match number is decoded but not retained as a trade ledger. |
+| `on_order_executed_with_price()` | `execution.executed_shares` from `C`. | `Y` and `N` both consume shares; execution price does not reprice the remaining order. |
+| `on_order_cancel()` | `canceled_shares` from `X`. | The value is a subtraction, not a replacement total. |
+
+Partial reductions preserve the order's FIFO position because they mutate the existing library order rather than removing and reinserting it.
+
+For example:
+
+```text
+A: reference 1001, buy 100 shares
+E: reference 1001, execute 40 -> 60 remain
+X: reference 1001, cancel 10  -> 50 remain
+C: reference 1001, execute 50, printable N -> order removed
+```
+
+Each corresponding applied-event counter increases only after a successful NVDA reduction. It counts messages, not shares.
+
+### D: deleting the remaining order
+
+`on_order_delete()` ignores other locates, requires an active NVDA reference, and calls `book_.cancel_order()`. It erases metadata only after the passive cancellation succeeds.
+
+No quantity is supplied in `D`: the entire remainder is removed. A deletion for an unknown reference fails rather than being treated as an idempotent no-op. Deleting the last order at a level removes that level from the passive book.
+
+### U: replacement and metadata preservation
+
+`on_order_replace()` requires an existing original reference, a positive replacement quantity, and a distinct new reference that is not currently active.
+
+It copies the original `TrackedOrder`, preserving its side and optional attribution. Then it assigns:
+
+- `id = new_order_reference`;
+- `size = shares`, which is the replacement's new total;
+- `price = price` from the replacement message.
+
+The implementation stages the new metadata and passive order **before** removing the original. This way, an allocation or insertion failure leaves the original intact. The class is single-threaded and does not publish the temporary intermediate state.
+
+After staging succeeds, it cancels the original passive order and erases the original map key. If original cancellation unexpectedly fails, it removes the staged replacement and reports failure. Insertion can rehash the unordered map, so the old entry is erased by its key rather than through an iterator saved before insertion.
+
+Because the replacement is inserted as a new order, it joins the back of its destination price-level queue. Even a same-price replacement receives fresh FIFO priority. The active order count is unchanged by a successful replacement.
+
+Subsequent updates must use the new reference. An execution using the old, now-inactive reference is rejected.
+
+### Application wiring and summary
+
+`parser.cpp` forwards every successfully decoded `A/F/E/C/X/D/U` message to its corresponding `on_...()` method. An unrelated-symbol event returns success without changing NVDA state. A failed NVDA update stops the scan and adds the input record number to the diagnostic.
+
+The final output separates global decoder totals from NVDA applied-event counts. It also prints the number of currently active NVDA references. A full-session book can be empty after the session's order removals; an empty final book does not mean no orders were tracked during the day.
+
+The verified full replay of the local `S101819-v50.txt` file reported:
+
+```text
+NVDA stock locate: 5691
+NVDA A insertions: 214914
+NVDA F insertions: 2117
+NVDA E executions: 21027
+NVDA C executions: 80
+NVDA X cancellations: 100
+NVDA D deletions: 201542
+NVDA U replacements: 72115
+NVDA active orders: 0
+```
+
+The book reached zero through the applied events. Neither `S/C` nor the BinaryFILE terminator clears it automatically, so an input ending earlier can legitimately retain active orders. These observed event counts are specific to this historical session.
+
+The focused tests check both representations: reference presence, exact remaining quantity, level depth, best order, and FIFO priority. Replacement tests include partially filled attributed orders, same-price priority loss, active-ID collisions, zero quantities, and later updates to the new reference.
+
+### Boundaries and further work
+
+Replay reconstructs displayed order state from the events it receives. It does not generate matches, maintain an execution tape, calculate trade statistics, or model hidden liquidity. The current code still skips trading-status and other undecoded message types, and it does not implement a complete session-state machine or an independent all-day reference-history validator.
+
+Useful next additions are book snapshots at selected timestamps, best-bid/ask display, a trading-status decoder, and broader invariants or comparison against an independent replay implementation. Additional symbols should use separately routed state rather than mixing their price levels into the same book.
 
 ## 15. Reading order and glossary
 
