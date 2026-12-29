@@ -23,11 +23,14 @@ The input may have a `.txt` extension, but its contents are binary. The current 
 - [13. Adding another decoder](#13-adding-another-decoder)
 - [14. Moving toward order-book replay](#14-moving-toward-order-book-replay)
 - [15. Reading order and glossary](#15-reading-order-and-glossary)
+- [16. Terminal display and playback](#16-terminal-display-and-playback)
 
 ## 1. The files and their responsibilities
 
 ```text
 lib/
+|-- book_snapshot.hpp Owning depth snapshot types
+|-- terminal_display.hpp Display options, progress, clock, and terminal interface
 |-- messages.hpp    Decoded message structures
 |-- book_replay.hpp NVDA replay interface, tracked order state, and counters
 |-- framer.hpp      Record-reading interface and result enum
@@ -35,6 +38,7 @@ lib/
 `-- printer.hpp     Preview-printing function declarations
 
 src/
+|-- terminal_display.cpp CLI parsing, playback timing, formatting, and terminal I/O
 |-- book_replay.cpp Passive NVDA order-book updates and validation
 |-- framer.cpp      BinaryFILE length-prefix and payload reading
 |-- decoder.cpp     Layout validation and field extraction
@@ -43,7 +47,8 @@ src/
 
 tests/
 |-- book_replay_tests.cpp         Selection and insertion tests
-`-- book_replay_updates_tests.cpp Executions, removals, replacement, and rejection tests
+|-- book_replay_updates_tests.cpp Executions, removals, replacement, and rejection tests
+`-- terminal_display_tests.cpp    Snapshot, clock, CLI, and display formatting tests
 ```
 
 Headers live in the root `lib/` directory; implementations live in `src/`.
@@ -59,6 +64,8 @@ continue to work without adding relative directory paths to the source code.
 | [decoder.hpp](../lib/decoder.hpp), [decoder.cpp](../src/decoder.cpp) | What do those payload bytes mean? |
 | [printer.hpp](../lib/printer.hpp), [printer.cpp](../src/printer.cpp) | How should the decoded values appear in the terminal? |
 | [parser.cpp](../src/parser.cpp) | Which component should run next, and when is the session complete? |
+| [book_snapshot.hpp](../lib/book_snapshot.hpp) | What price-level data does the display own? |
+| [terminal_display.hpp](../lib/terminal_display.hpp), [terminal_display.cpp](../src/terminal_display.cpp) | How are playback timing, terminal controls, and rendering handled? |
 
 ### Why separate headers and source files?
 
@@ -109,7 +116,7 @@ add_executable(itch_parser
 target_compile_features(itch_parser PRIVATE cxx_std_20)
 ```
 
-Headers are included by these source files; they do not need separate executable targets. `CMAKE_EXPORT_COMPILE_COMMANDS` also produces a compilation database for editor tooling when using Ninja. The executable additionally links the `book_replay` library, which links `clob` from the sibling `../clob-engine` checkout. Set `CLOB_ENGINE_SOURCE_DIR` during CMake configuration for another checkout location. Upstream benchmarks and their dependency download are disabled. The current target has no zlib dependency.
+Headers are included by these source files; they do not need separate executable targets. `CMAKE_EXPORT_COMPILE_COMMANDS` also produces a compilation database for editor tooling when using Ninja. The executable links `book_replay` and `terminal_display`. The display library depends on the replay interface; `book_replay` links `clob` from the sibling `../clob-engine` checkout. Set `CLOB_ENGINE_SOURCE_DIR` during CMake configuration for another checkout location. Upstream benchmarks and their dependency download are disabled. The current target has no zlib dependency.
 
 Build and run both focused C++ replay tests with:
 
@@ -545,10 +552,10 @@ The printer uses `std::setw(4)` and `std::setfill('0')` for the fractional part.
 
 ### Startup
 
-`argc` must be two: the executable name and one input filename. `argv[1]` supplies that filename.
+`parse_program_options()` accepts one input filename and optional display/playback flags. Without display options, the original filename-only invocation still uses the text preview and summary. `--help` shows usage without opening a file.
 
 ```cpp
-std::ifstream input(argv[1], std::ios::binary);
+std::ifstream input(options.input_path, std::ios::binary);
 ```
 
 Binary mode prevents text-specific transformations. On Windows, text mode can translate newline bytes, which would invalidate binary lengths and field offsets. The `.txt` extension does not determine the stream mode.
@@ -611,7 +618,7 @@ Unsupported payloads receive no type-specific checks, and their common headers a
 
 After an accepted ending, the application prints global decoder totals, counts of applied NVDA events by type, and `NVDA active orders`. Event counters are cumulative message counts; they are not share quantities or remaining-order counts. `active_orders()` reports the current number of entries in the replay map after all accepted events have been applied. A successful run returns zero; invalid arguments, file-open failure, framing failure, decoding failure, replay failure, or unexpected EOF return one.
 
-The current parser is single-threaded and processes records as quickly as it can. It does not sleep according to timestamps, display continuous progress, report throughput, or save decoded events to another file.
+The parser remains single-threaded. By default it parses at maximum speed and prints its usual previews and summary. With `--display`, it instead shows an in-place dashboard. `--speed` enables timestamp-based pacing, `--start` fast-forwards earlier records without skipping their book updates, and the dashboard reports progress and average processing rate. It does not save decoded events to another file.
 
 ## 10. A worked example through every layer
 
@@ -870,7 +877,7 @@ The focused tests check both representations: reference presence, exact remainin
 
 Replay reconstructs displayed order state from the events it receives. It does not generate matches, maintain an execution tape, calculate trade statistics, or model hidden liquidity. The current code still skips trading-status and other undecoded message types, and it does not implement a complete session-state machine or an independent all-day reference-history validator.
 
-Useful next additions are book snapshots at selected timestamps, best-bid/ask display, a trading-status decoder, and broader invariants or comparison against an independent replay implementation. Additional symbols should use separately routed state rather than mixing their price levels into the same book.
+Owning book snapshots and a live terminal depth display are now implemented. Useful next additions are saved snapshots at selected timestamps, a trading-status decoder, and broader invariants or comparison against an independent replay implementation. Additional symbols should use separately routed state rather than mixing their price levels into the same book.
 
 ## 15. Reading order and glossary
 
@@ -906,3 +913,137 @@ Protocol references:
 - [Nasdaq BinaryFILE specification](https://www.nasdaqtrader.com/content/technicalsupport/specifications/dataproducts/binaryfile.pdf)
 
 The source files are the authority for current behavior. Keep this guide synchronized as new message types, validation, tests, or replay components are added.
+
+
+## 16. Terminal display and playback
+
+The terminal display is optional. The original filename-only invocation and parser/replay behavior remain available without it. To watch the full file at maximum processing speed:
+
+```powershell
+cmake --build build-ninja --target itch_parser
+.\build-ninja\itch_parser.exe --display .\data\S101819-v50.txt
+```
+
+To watch the regular-market period at an accelerated pace:
+
+```powershell
+.\build-ninja\itch_parser.exe --display --speed 100 --start 09:30:00 .\data\S101819-v50.txt
+```
+
+`--start` is a playback starting point, not a file seek or event filter. Every earlier record is still parsed and applied at full speed so the book is correct when paced playback begins. Times refer to the feed's nanoseconds-since-midnight timestamps, not the computer's current clock.
+
+### Options and controls
+
+| Option | Meaning |
+|---|---|
+| `--display` | Enable the terminal dashboard. |
+| `--speed N` | `0` means unpaced maximum speed; positive multipliers range from `0.01` to `1000000`. Default: `0`. |
+| `--start HH:MM:SS` | Replay earlier timestamps fast, then start the playback clock at the first eligible timing checkpoint. |
+| `--levels N` | Request 1-20 price levels per side. Default: 5. |
+| `--refresh N` | Limit interactive redraws to 1-30 per second. Default: 10. |
+| `--help` | Print usage. |
+
+Supplying a display setting also enables the dashboard, so `--speed 50` implies `--display`. Options can appear before or after the filename. Use `--` before a filename that begins with a dash.
+
+| Key | Action |
+|---|---|
+| Space | Pause or resume parsing and playback. |
+| `+` / `=` | Double paced speed; switch from FAST to 1x. |
+| `-` | Halve paced speed; switch from FAST to 1x. |
+| `f` | Return to unpaced maximum speed. |
+| `q` | Stop early, preserving the final partial book display. |
+| Ctrl+C | Request the same graceful stop in display mode. |
+
+A user stop is labelled `STOPPED BY USER`, not `COMPLETE`, and returns zero. It does not require reaching a session terminator. Parsing/replay errors still return a nonzero exit code. In an interactive terminal the cursor and modified terminal modes are restored on completion, user stop, or an ordinary error return.
+
+### What the screen shows
+
+The dashboard replaces per-message previews with a compact book view:
+
+```text
+NVDA ORDER BOOK  |  RUNNING
+Time 09:30:01.250000000 | locate 5691 | 100x
+Records ... | ... msg/s | elapsed ...s
+[####----------------] ...% | .../... MiB
+Active orders: ... | Spread: ...
+Last feed: ... | Last NVDA: ... | System event: ...
+---------------------------------------------------------------------------
+             BID (buy)               |              ASK (sell)
+      PRICE    SHARES ORDERS DEPTH    |       PRICE    SHARES ORDERS DEPTH
+   185.4200       600     3 ######## |    185.4300       350     2 ####
+...
+```
+
+The prices and quantities in this illustration are examples, not observations from the local archive.
+
+Each row aggregates all remaining orders at that price. `SHARES` is level quantity and `ORDERS` is the number of active references at the level. Bids are sorted highest first and asks lowest first. Relative share bars make size differences visible. Full-side share totals include levels outside the requested display depth.
+
+The spread is best ask minus best bid in the same fixed-point units used by replay. One-sided or empty books show `--` for the spread; zero and negative spreads are labelled `LOCKED` and `CROSSED`. These labels describe displayed order state, not a validated market/trading status. A trading-status decoder is still outside the current implementation.
+
+Progress is the fraction of file bytes whose records have been processed. The next prefetched record is not counted until it is applied. A zero-length terminator contributes its two bytes. Small files use byte units; larger files use MiB. Average messages/second includes pacing, pauses, snapshot construction, and display overhead, so it is not an isolated parser benchmark.
+
+The last feed type can concern any security, while the last NVDA event is a supported update for the selected book. The system-event field shows the last decoded `S` event code. An ending code `C` is distinct from type `C` execution updates.
+
+### BookSnapshot: owning level data
+
+[book_snapshot.hpp](../lib/book_snapshot.hpp) defines `PriceLevelSnapshot` and `BookSnapshot`. The latter contains ordered bid/ask level vectors, total bid/ask shares, the active-order count, the selected locate, and full bid/ask price-level counts measured before the requested-depth limit.
+
+`BookReplay::snapshot(levels)` is const. It iterates the active-reference map, groups remaining quantities by side and price, counts orders, sorts the price levels, and copies the requested depth into the result. It does not modify the passive book or replay metadata. The passive library has no public level iterator, so the display derives its levels from the already-maintained reference map rather than changing that external library.
+
+A snapshot owns its values. It stays unchanged if the underlying orders are later filled, deleted, or replaced. This allows the formatter to work independently from live mutation. Snapshot construction allocates temporary price maps and result vectors and costs work proportional to active state; it happens only when a frame is actually rendered, not for each input record.
+
+### ReplayProgress and the committed-state boundary
+
+`ReplayProgress` holds processed records and bytes, file size, the last committed timestamp, skipped-message count, and recent type codes. It is display metadata and does not replace the parser's event counters or book state.
+
+The display integration has three steps:
+
+```text
+Read a frame and inspect its timestamp
+    -> before_message(): handle controls and wait if this event is in the future
+    -> decode and apply the event
+    -> update ReplayProgress and optionally redraw
+```
+
+Waiting occurs before mutation. While awaiting a future timestamp, the screen therefore continues to show the previous committed book rather than displaying an execution or add before its playback time.
+
+The timestamp helper reads the common six-byte timestamp for display timing, including otherwise skipped message types. For a payload shorter than the common header, it retains the previous display timestamp; the supported decoder still performs its normal validation. Using a timestamp for pacing does not mean an unsupported message body has been validated.
+
+### ReplayClock and pacing
+
+`ReplayClock` maps feed time to `std::chrono::steady_clock`, whose passage is independent of changes to the system wall clock. It starts at the first eligible timestamp and computes how long a future event should wait at the selected multiplier. Earlier or backwards timestamps are processed without a negative delay; the parser never sorts or reorders messages.
+
+A pause freezes the playback clock. Resuming moves its wall-time anchor so paused wall time does not advance market playback. A speed change preserves the current playback position. Switching from FAST to a paced speed anchors at the current committed timestamp, avoiding a wait based on a stale timestamp from the beginning of the file.
+
+Timing/control checks occur in batches of up to 4,096 records and across market-time gaps of at least 20 ms. While waiting or paused, the loop sleeps in short 20 ms intervals and continues handling keys and refreshing the old state. This is approximate, batched visual playback, not a precise event-delivery scheduler or a guarantee that processing can sustain the requested multiplier.
+
+### TerminalDisplay and formatting
+
+`TerminalDisplay` owns a private `Impl` through a `std::unique_ptr`. This keeps Windows/POSIX terminal handles, keyboard configuration, signal handling, and restoration logic out of its public header and out of `parser.cpp`.
+
+`format_terminal_view()` is a separate pure function that turns an owning `TerminalView` into plain text. It contains no cursor-control sequences and can be tested using synthetic snapshots. It uses explicit fixed-point formatting for prices and sanitizes non-printable type bytes before displaying them.
+
+For a supported interactive terminal, `TerminalDisplay` enables cursor-control support, hides the cursor, and redraws the same screen area at the requested maximum refresh rate. Terminals at least 58 columns wide use side-by-side levels; share bars are included from 78 columns. Narrower terminals stack the two sides vertically. When height is tight, a compact layout hides auxiliary statistics first so requested depth takes priority. Only then is the row count reduced to fit.
+
+The footer distinguishes displayed depth from actual book depth. For example, `Levels 5/5 | book 18/21` means five rows are shown out of five requested, while the full book contains 18 bid prices and 21 ask prices. `[height limit]` indicates that the terminal is hiding some of the requested snapshot rows. If the book itself has only two prices on each side, the footer instead reports `book 2/2`. Increasing `--levels` changes the snapshot depth limit; enlarging the terminal gives the renderer more physical space. Neither action manufactures price levels that are absent from the book.
+
+The keyboard is polled without waiting for Enter. Windows uses console support and the CRT keyboard functions; POSIX terminals use noncanonical, no-echo input with their original settings restored afterward. No external terminal library is required.
+
+If standard output is redirected or terminal control is unavailable, the program emits only initial and final plain-text snapshots with no escape sequences. In that mode keyboard controls are unavailable; explicit pacing options still apply, and Ctrl+C can stop the process gracefully. Use the ordinary filename-only invocation when you want the original detailed text previews and counts.
+
+### Display checks
+
+`terminal_display_tests` is registered with CTest as `terminal_display`. Its checks cover:
+
+- Aggregation, ordering, depth limits, total shares, and snapshots remaining unchanged after later updates.
+- Snapshot quantities agreeing with passive-book depth.
+- Catch-up, speed changes, pause/resume, backwards timestamps, and invalid speeds, using injected time points rather than real sleeps.
+- Command-line defaults, valid options, and rejected values.
+- Empty, locked, and crossed books; explicit timestamp/price formatting; narrow layouts; and plain output without escape injection.
+
+Build and run the local suites with:
+
+```powershell
+cmake --build build-ninja --target itch_parser book_replay_tests book_replay_updates_tests terminal_display_tests
+ctest --test-dir build-ninja --output-on-failure -R '^(nvda_insertions|nvda_order_updates|terminal_display)$' --no-tests=error
+```

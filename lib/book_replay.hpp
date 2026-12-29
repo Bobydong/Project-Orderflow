@@ -1,6 +1,7 @@
 #pragma once
 
 #include "messages.hpp"
+#include "book_snapshot.hpp"
 #include "clob.hpp"
 
 #include <cstdint>
@@ -39,6 +40,7 @@ public:
     // The returned pointer must not be retained across replay updates.
     const TrackedOrder* find_order(clob::OrderId reference) const;
     const clob::order_book& book() const { return book_; }
+    BookSnapshot snapshot(std::size_t levels = 5) const;
 
 private:
     bool insert_order(const AddOrder& order,

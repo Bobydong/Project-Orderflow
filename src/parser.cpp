@@ -2,27 +2,45 @@
 #include "decoder.hpp"
 #include "framer.hpp"
 #include "printer.hpp"
+#include "terminal_display.hpp"
 
 #include <cstdint>
 #include <fstream>
+#include <filesystem>
 #include <iostream>
+#include <memory>
+#include <string_view>
 #include <vector>
 
 int main(int argc, char* argv[]) {
-    if (argc != 2) {
-        std::cerr << "Usage: itch_parser <uncompressed-file>\n";
+    ProgramOptions options;
+    std::string option_error;
+    if (!parse_program_options(argc, argv, options, option_error)) {
+        std::cerr << option_error << '\n';
+        print_usage(std::cerr);
         return 1;
     }
+    if (options.help) { print_usage(std::cout); return 0; }
+    const bool verbose = !options.display;
 
-    std::ifstream input(argv[1], std::ios::binary);
+    std::ifstream input(options.input_path, std::ios::binary);
     if (!input) {
-        std::cerr << "Cannot open input file: " << argv[1] << '\n';
+        std::cerr << "Cannot open input file: " << options.input_path << '\n';
         return 1;
     }
 
     // Keep one payload buffer and reuse its storage between records.
     BookReplay replay;
-    std::cout << "Replay mode: NVDA displayed-order updates (A/F/E/C/X/D/U)\n";
+    std::unique_ptr<TerminalDisplay> display;
+    ReplayProgress progress;
+    bool stopped_by_user = false;
+    if (options.display) {
+        std::error_code error;
+        progress.file_bytes = std::filesystem::file_size(options.input_path, error);
+        if (error) progress.file_bytes = 0;
+        display = std::make_unique<TerminalDisplay>(options.view);
+        display->after_message(progress, replay);
+    } else std::cout << "Replay mode: NVDA displayed-order updates (A/F/E/C/X/D/U)\n";
     std::vector<char> payload;
     std::uint64_t records = 0;
     std::uint64_t system_events = 0;
@@ -44,7 +62,7 @@ int main(int argc, char* argv[]) {
         if (result == FrameResult::end_of_file) {
             // Session interpretation belongs here, not in the framer.
             if (last_was_end_event) {
-                std::cout << "\nReached EOF after End of Messages (no BinaryFILE terminator)\n";
+                if (verbose) std::cout << "\nReached EOF after End of Messages (no BinaryFILE terminator)\n";
                 break;
             }
             std::cerr << "Incomplete length prefix, read error, or unexpected EOF at record "
@@ -52,12 +70,18 @@ int main(int argc, char* argv[]) {
             return 1;
         }
         if (result == FrameResult::session_end) {
-            std::cout << "\nFound the BinaryFILE session terminator\n";
+            progress.bytes += 2;
+            if (verbose) std::cout << "\nFound the BinaryFILE session terminator\n";
             break;
         }
         if (result == FrameResult::error) return 1;
 
         const auto length = payload.size();
+        const auto market_time = display ? read_replay_timestamp(payload, progress.timestamp_ns) : 0;
+        if (display && !display->before_message(market_time, progress, replay)) {
+            stopped_by_user = true;
+            break;
+        }
         ++records;
 
         // Dispatch: choose a decoder based on the first payload byte.
@@ -68,9 +92,12 @@ int main(int argc, char* argv[]) {
                 std::cerr << "System Event decoding failed at record " << records << '\n';
                 return 1;
             }
-            std::cout << "\nRecord: " << records << "\nPayload length: " << length
-                      << " bytes\nMessage type: S\n";
-            print_system_event(event);
+            if (verbose) {
+                std::cout << "\nRecord: " << records << "\nPayload length: " << length
+                          << " bytes\nMessage type: S\n";
+                print_system_event(event);
+            }
+            progress.last_system_event = event.event_code;
             ++system_events;
             last_was_end_event = event.event_code == 'C';
         } else if (payload[0] == 'R') {
@@ -84,12 +111,12 @@ int main(int argc, char* argv[]) {
                 std::cerr << "Directory replay failed at record " << records << '\n';
                 return 1;
             }
-            if (!was_tracking && replay.stock_locate()) {
+            if (verbose && !was_tracking && replay.stock_locate()) {
                 std::cout << "\nTracking NVDA at stock locate " << *replay.stock_locate() << '\n';
                 print_stock_directory(stock);
             }
             ++stock_directories;
-            if (stock_directories <= preview_limit) {
+            if (verbose && stock_directories <= preview_limit) {
                 std::cout << "\nRecord: " << records << "\nPayload length: " << length
                           << " bytes\nMessage type: R\n";
                 print_stock_directory(stock);
@@ -105,7 +132,7 @@ int main(int argc, char* argv[]) {
                 return 1;
             }
             ++add_orders;
-            if (replay.tracks(order.header) && replay.add_orders() <= preview_limit) {
+            if (verbose && replay.tracks(order.header) && replay.add_orders() <= preview_limit) {
                 std::cout << "\nRecord: " << records << "\nPayload length: " << length
                           << " bytes\nMessage type: A\n";
                 print_add_order(order);
@@ -121,7 +148,7 @@ int main(int argc, char* argv[]) {
                 return 1;
             }
             ++attributed_add_orders;
-            if (replay.tracks(event.order.header) && replay.attributed_add_orders() <= preview_limit) {
+            if (verbose && replay.tracks(event.order.header) && replay.attributed_add_orders() <= preview_limit) {
                 std::cout << "\nRecord: " << records << "\nPayload length: " << length
                           << " bytes\nMessage type: F\n";
                 print_attributed_add_order(event);
@@ -137,7 +164,7 @@ int main(int argc, char* argv[]) {
                 return 1;
             }
             ++order_executions;
-            if (replay.tracks(event.header) && replay.order_executions() <= preview_limit) {
+            if (verbose && replay.tracks(event.header) && replay.order_executions() <= preview_limit) {
                 std::cout << "\nRecord: " << records << "\nPayload length: " << length
                           << " bytes\nMessage type: E\n";
                 print_order_executed(event);
@@ -153,7 +180,7 @@ int main(int argc, char* argv[]) {
                 return 1;
             }
             ++priced_order_executions;
-            if (replay.tracks(event.execution.header) && replay.priced_order_executions() <= preview_limit) {
+            if (verbose && replay.tracks(event.execution.header) && replay.priced_order_executions() <= preview_limit) {
                 std::cout << "\nRecord: " << records << "\nPayload length: " << length
                           << " bytes\nMessage type: C\n";
                 print_order_executed_with_price(event);
@@ -169,7 +196,7 @@ int main(int argc, char* argv[]) {
                 return 1;
             }
             ++order_cancels;
-            if (replay.tracks(event.header) && replay.order_cancels() <= preview_limit) {
+            if (verbose && replay.tracks(event.header) && replay.order_cancels() <= preview_limit) {
                 std::cout << "\nRecord: " << records << "\nPayload length: " << length
                           << " bytes\nMessage type: X\n";
                 print_order_cancel(event);
@@ -185,7 +212,7 @@ int main(int argc, char* argv[]) {
                 return 1;
             }
             ++order_deletes;
-            if (replay.tracks(event.header) && replay.order_deletes() <= preview_limit) {
+            if (verbose && replay.tracks(event.header) && replay.order_deletes() <= preview_limit) {
                 std::cout << "\nRecord: " << records << "\nPayload length: " << length
                           << " bytes\nMessage type: D\n";
                 print_order_delete(event);
@@ -201,7 +228,7 @@ int main(int argc, char* argv[]) {
                 return 1;
             }
             ++order_replacements;
-            if (replay.tracks(event.header) && replay.order_replacements() <= preview_limit) {
+            if (verbose && replay.tracks(event.header) && replay.order_replacements() <= preview_limit) {
                 std::cout << "\nRecord: " << records << "\nPayload length: " << length
                           << " bytes\nMessage type: U\n";
                 print_order_replace(event);
@@ -210,8 +237,28 @@ int main(int argc, char* argv[]) {
             // Framed successfully, but fields for this type are not decoded yet.
             ++skipped;
         }
+        if (display) {
+            progress.records = records;
+            progress.bytes += length + 2;
+            progress.timestamp_ns = market_time;
+            progress.skipped = skipped;
+            progress.last_message = payload[0];
+            bool changed = false;
+            if (payload.size() >= 11) {
+                const auto locate = static_cast<std::uint16_t>(
+                    (static_cast<unsigned char>(payload[1]) << 8) | static_cast<unsigned char>(payload[2]));
+                changed = replay.stock_locate() == locate &&
+                          std::string_view("AFECXDU").find(payload[0]) != std::string_view::npos;
+                if (changed) progress.last_nvda_event = payload[0];
+            }
+            display->after_message(progress, replay, changed);
+        }
     }
 
+    if (display) {
+        display->finish(progress, replay, !stopped_by_user);
+        return 0;
+    }
     std::cout << "\nRecords read: " << records << '\n';
     std::cout << "System Events decoded: " << system_events << '\n';
     std::cout << "Stock Directories decoded: " << stock_directories << '\n';

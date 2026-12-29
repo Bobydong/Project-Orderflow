@@ -3,8 +3,44 @@
 #include <array>
 #include <exception>
 #include <iostream>
+#include <map>
 
 static constexpr std::array<char, 8> nvda_symbol{'N', 'V', 'D', 'A', ' ', ' ', ' ', ' '};
+
+BookSnapshot BookReplay::snapshot(std::size_t levels) const {
+    BookSnapshot result;
+    result.stock_locate = stock_locate_;
+    result.active_orders = orders_.size();
+    std::map<std::int64_t, PriceLevelSnapshot, std::greater<std::int64_t>> bids;
+    std::map<std::int64_t, PriceLevelSnapshot> asks;
+    for (const auto& [reference, tracked] : orders_) {
+        const auto& order = tracked.order;
+        if (order.side == clob::Side::BUY) {
+            auto& level = bids[order.price];
+            level.price = order.price;
+            level.shares += static_cast<std::uint64_t>(order.size);
+            ++level.orders;
+            result.bid_shares += static_cast<std::uint64_t>(order.size);
+        } else {
+            auto& level = asks[order.price];
+            level.price = order.price;
+            level.shares += static_cast<std::uint64_t>(order.size);
+            ++level.orders;
+            result.ask_shares += static_cast<std::uint64_t>(order.size);
+        }
+    }
+    result.bid_levels = bids.size();
+    result.ask_levels = asks.size();
+    for (const auto& [price, level] : bids) {
+        if (result.bids.size() == levels) break;
+        result.bids.push_back(level);
+    }
+    for (const auto& [price, level] : asks) {
+        if (result.asks.size() == levels) break;
+        result.asks.push_back(level);
+    }
+    return result;
+}
 
 bool BookReplay::on_stock_directory(const StockDirectory& stock) {
     if (stock.stock != nvda_symbol) {
