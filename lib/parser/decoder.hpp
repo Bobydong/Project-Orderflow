@@ -1,6 +1,6 @@
 #pragma once
 
-#include "messages.hpp"
+#include "parser/messages.hpp"
 #include <vector>
 
 // The caller selects the function using payload[0]. Each decoder checks its

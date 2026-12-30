@@ -1,8 +1,8 @@
-#include "book_replay.hpp"
-#include "decoder.hpp"
-#include "framer.hpp"
-#include "printer.hpp"
-#include "terminal_display.hpp"
+#include "replay/book_replay.hpp"
+#include "parser/decoder.hpp"
+#include "parser/framer.hpp"
+#include "terminal/printer.hpp"
+#include "terminal/terminal_display.hpp"
 
 #include <cstdint>
 #include <fstream>

@@ -1,0 +1,177 @@
+# Graphical replay: producer and consumer
+
+`itch_viewer` is a separate desktop application for the existing NVDA historical replay. A background worker reads and applies the feed in order. The window consumes immutable book snapshots and draws an interactive price-level chart. The terminal executable remains available.
+
+## Build and run
+
+The GUI is optional and defaults off for new build directories. Configure with Ninja/GCC and enable it explicitly:
+
+```powershell
+cmake -S . -B build-ninja -G Ninja -DCMAKE_CXX_COMPILER=g++ -DCMAKE_BUILD_TYPE=Release -DBUILD_VIEWER=ON
+cmake --build build-ninja --target itch_viewer --parallel 4
+.\build-ninja\itch_viewer.exe .\data\S101819-v50.txt --speed 100 --start 09:30:00
+```
+
+The first GUI configuration downloads three pinned source archives and checks their SHA-256 hashes. They are extracted under the ignored build directory, not copied into the project's source folders. Later builds reuse that cache. Normal terminal/worker builds with `BUILD_VIEWER=OFF` require none of the GUI dependencies.
+
+The input is the already-decompressed BinaryFILE, even when its extension is `.txt`. The default input path is `data/S101819-v50.txt`. If it exists, playback starts automatically; otherwise, enter a path in the window and click **Load / Restart**. The default speed is 100x, beginning paced playback at 09:30:00.
+
+`--start` does not seek past earlier messages. They still rebuild the order book at maximum speed, then pacing begins at the first eligible timestamp. There is no backwards seek or retained history: restart reconstructs state from the beginning.
+
+## What the window shows
+
+- Green bid bars extend left; red ask bars extend right.
+- The vertical axis is price, and the horizontal axis is remaining shares. Negative bid coordinates are only a drawing convention; stored quantities remain positive.
+- Each bar aggregates all remaining orders at its price. Hover for the exact price, shares, and number of orders.
+- Best bid/ask, spread, active references, and total populated price levels summarize the latest published book.
+- Record count, file progress, elapsed time, and state describe producer progress.
+- Published and displayed snapshot counts distinguish worker publication from UI consumption.
+
+All populated levels are included in each graphical snapshot. The terminal's configured depth limit does not apply. The default chart follows a readable region around the best prices. **Fit entire book** exposes the full range; mouse-wheel zoom and dragging inspect individual regions. **Center on spread** resumes following the best prices. Manual mouse interaction turns following off so it does not fight the user's view.
+
+A very wide full-book price range can compress nearby bars. That is a scale issue, not missing book data. Zoom in, or select the centered view. An empty book at the end of the day is also valid: the producer does not clear it on completion, and bars disappear only as replay events remove orders.
+
+## Controls
+
+| Control | Behavior |
+|---|---|
+| Load / Restart | Stop and join the old worker, reset chart state, and start a fresh producer. |
+| Start time | Set the next replay's paced starting point; click restart to apply it. |
+| Pause / Resume or Space | Send an asynchronous playback command to the worker. |
+| Speed slider | Change the playback multiplier without restarting the book. |
+| Fast (unpaced) | Continue processing as quickly as possible. |
+| Stop | Request a cooperative stop and retain the last snapshot. |
+| Escape or window close | Stop/join the worker and release graphics resources. |
+| Fit entire book | Fit all currently published price levels. |
+| Center / Follow best prices | Keep a price window around the top of the book. |
+
+Playback timing is approximate and batched, as in the terminal viewer. A slow machine may not sustain the selected multiplier. Pause/speed changes are picked up at worker checkpoints or during short waits; they are not a lock on each input message.
+
+## Source layout
+
+| File | Responsibility |
+|---|---|
+| [replay_worker.hpp](../lib/replay/replay_worker.hpp) | Worker settings, states, immutable publication type, and thread/control interface. |
+| [replay_worker.cpp](../src/replay/replay_worker.cpp) | Producer thread, ordered dispatch, pacing, publication, and failures. |
+| [replay_clock.hpp](../lib/replay/replay_clock.hpp), [replay_clock.cpp](../src/replay/replay_clock.cpp) | Playback clock shared by terminal and graphical applications. |
+| [viewer.cpp](../src/viewer/viewer.cpp) | Main-thread window/event/render loop and controls. |
+| [order_book_chart.hpp](../lib/viewer/order_book_chart.hpp), [order_book_chart.cpp](../src/viewer/order_book_chart.cpp) | Consumer-side chart arrays, bar plotting, zoom, follow mode, and tooltips. |
+| [ViewerDependencies.cmake](../cmake/ViewerDependencies.cmake) | Pinned graphics dependencies and their build targets. |
+| [replay_worker_tests.cpp](../tests/replay_worker_tests.cpp) | Threaded replay, immutable snapshots, controls, stop/error behavior, and concurrent readers. |
+
+`itch_core` builds the existing framer and decoder once for both applications. `replay_worker` links that core, the passive replay library, the shared clock, and standard C++ thread support. It has no windowing dependency, so its tests run without a graphics context. `itch_viewer` additionally links the GUI libraries.
+
+The existing terminal implementation includes the clock's new replay-module header. Extracting that clock did not change its public API or the terminal controls.
+
+## Thread ownership
+
+```text
+PRODUCER THREAD                              CONSUMER / WINDOW THREAD
+---------------                              ------------------------
+Read raw records                             Process mouse/keyboard input
+Decode supported messages                    Obtain latest const shared pointer
+Apply NVDA updates in file order              Draw controls and depth bars
+Build an owning full-depth snapshot           Present the next graphics frame
+                 |
+                 +--- publish latest ------->|
+                                             |
+                  pause/speed/stop <----------+
+```
+
+The producer creates its `BookReplay` as a local object inside `run()`. No live order map, mutable book reference, stream, or borrowed payload view crosses into the UI thread. Every relevant input event is applied before the next event. Display refreshes can be skipped; order events cannot.
+
+The window owns GLFW, Dear ImGui, ImPlot, and the OpenGL context. All graphics calls stay on that thread. It receives `std::shared_ptr<const WorkerSnapshot>`, which owns level vectors, counters, progress, status, and any failure message.
+
+## Latest-snapshot publication
+
+The communication channel is a single latest pointer, not an unbounded queue:
+
+```cpp
+mutable std::mutex snapshot_mutex_;
+std::shared_ptr<const WorkerSnapshot> latest_;
+```
+
+The publication sequence is:
+
+1. While exclusively owning the book, build a new snapshot outside the publication lock.
+2. Aggregate **all** populated levels with `book.snapshot(maximum_size)`.
+3. Fill the committed record/byte/time counters, NVDA event counts, state, and monotonically increasing generation.
+4. Briefly lock and replace `latest_`.
+5. Release the lock before continuing replay.
+
+The consumer's `latest()` call briefly locks, copies the shared pointer, and unlocks. It then converts data and draws without holding the mutex. Replacing the producer's pointer cannot destroy a snapshot still held by the consumer, and `const` prevents either side from modifying a published frame through that interface.
+
+At most a small number of current/in-flight snapshots are retained by this design. If the window is slower than publication, it naturally skips stale generations. This affects displayed animation frames, not replay correctness. It does not retain the multi-gigabyte input or a historical frame archive.
+
+The chart rebuilds its floating-point plotting arrays only when the generation changes. Book prices stay fixed-point integers and quantities stay integers; the coordinate conversion is presentation-only.
+
+## Commands, pause, and timing
+
+A separate control mutex protects the requested pause flag and speed. Setters update those fields and notify a condition variable. The producer copies them at checkpoints and during waits, then updates its own `ReplayClock`.
+
+The worker waits before applying a future event. It may publish the previous committed state while waiting or paused. A snapshot therefore never claims to show an execution that has not yet occurred in paced playback.
+
+Waits are short and interruptible. A stop request uses the `std::jthread` stop token and wakes the condition variable. The worker publishes `STOPPED` with its last committed state. Destruction requests stop and joins the thread before destroying mutexes, publication storage, or the application's graphics context.
+
+Restart uses a new worker instance: the old one is stopped and joined first. This avoids two producers updating or publishing into the same logical replay session.
+
+## Completion and failure
+
+The worker uses the same existing length-prefixed framing and message decoders as the terminal program. It supports `S/R/A/F/E/C/X/D/U`, counts unsupported types, and applies only NVDA order events.
+
+Its session-ending rules are the same: an explicit zero-length terminator completes the input; clean EOF without that marker is accepted only immediately after a valid `S/C` event. Incomplete records remain errors.
+
+Errors produce an immutable `ERROR` snapshot and stop production. The UI stays open so the user can inspect the message and restart with another path. Decoder/replay diagnostics also remain available on standard error; the UI includes the rejected type and record number when available.
+
+The final book is retained in the final snapshot. A complete historical session can legitimately end with zero active references after all its removal events. Completion does not manufacture an empty state.
+
+## Libraries and rendering
+
+The optional build uses:
+
+- [GLFW 3.4](https://www.glfw.org/): the native window, input events, and OpenGL context.
+- [Dear ImGui 1.90.9](https://github.com/ocornut/imgui/tree/v1.90.9): controls, panels, and widget rendering.
+- [ImPlot 0.16](https://github.com/epezent/implot/tree/v0.16): interactive horizontal bar plots and axes.
+
+Exact source revisions and archive hashes are recorded in `cmake/ViewerDependencies.cmake`. The sources and license files remain under the build's `_deps/` directory. The viewer uses ImGui's OpenGL2 renderer for compatibility, with a basic OpenGL-context fallback. It requires a usable desktop windowing/OpenGL environment; the worker and its tests do not.
+
+## Verification
+
+Build and run the four non-graphical suites:
+
+```powershell
+cmake --build build-ninja --target book_replay_tests book_replay_updates_tests terminal_display_tests replay_worker_tests
+ctest --test-dir build-ninja --output-on-failure -R '^(nvda_insertions|nvda_order_updates|terminal_display|replay_worker)$' --no-tests=error
+```
+
+The worker checks use small synthetic binary sessions. They cover the full order lifecycle, publication consistency, snapshots remaining unchanged after later events, pause/resume during a market-time gap, stop while paused, missing files, rejected updates, and four concurrent readers.
+
+For an optional full-file producer check without a window:
+
+```powershell
+.\build-ninja\replay_worker_tests.exe .\data\S101819-v50.txt
+```
+
+For a bounded graphics smoke check in a graphics-capable environment:
+
+```powershell
+.\build-ninja\itch_viewer.exe .\build-ninja\display-demo.itch --speed 0 --start 00:00:00 --hidden --frames 60 --screenshot .\build-ninja\viewer-smoke.bmp
+```
+
+The example expects a local synthetic demo file; it is not bundled exchange data. Any suitable uncompressed fixture can be supplied. `--frames` closes after a fixed number of rendered frames. `--hidden` and `--screenshot` require that bound, and screenshots are BMP files captured from the rendered framebuffer. These checks are run explicitly rather than making ordinary CTest runs require a GPU or window server.
+
+The architecture is independent of rendering frequency. Tests validate replay/publication semantics separately from whether the local graphics driver can create a window.
+
+The implementation was checked with all four project suites passing, a bounded
+graphical replay of a synthetic session (113 records, five levels per side), and
+a full producer replay of `S101819-v50.txt`. The full replay consumed 302,347,067
+records, finished with zero active NVDA orders, and matched the existing parser's
+NVDA applied counts:
+
+| A | F | E | C | X | D | U |
+|---|---|---|---|---|---|---|
+| 214,914 | 2,117 | 21,027 | 80 | 100 | 201,542 | 72,115 |
+
+The window was also rendered against the real file during rebuilding. Graphics
+smoke checks validate startup, snapshot consumption, chart rendering, and clean
+shutdown; they do not replace manual testing of every mouse interaction.

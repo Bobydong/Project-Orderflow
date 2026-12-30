@@ -1,6 +1,6 @@
 #pragma once
 
-#include "messages.hpp"
+#include "parser/messages.hpp"
 
 // Preview output is separate from binary field decoding.
 void print_system_event(const SystemEvent& event);

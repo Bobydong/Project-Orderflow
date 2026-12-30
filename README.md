@@ -2,6 +2,13 @@
 
 C++20 Nasdaq ITCH parser and passive NVDA order-book replay.
 
+Headers in `lib/` and implementations in `src/` use matching module folders:
+
+- `parser/`: framing, field decoding, message types, and the application entry point.
+- `replay/`: order-book state, snapshots, shared playback clock, and producer worker.
+- `terminal/`: text previews and the interactive terminal dashboard.
+- `viewer/`: the graphical consumer window and interactive price-level chart.
+
 Configure and build with Ninja and GCC (requires the sibling `../clob-engine` checkout):
 
 ```powershell
@@ -31,3 +38,17 @@ output contains only initial and final plain-text snapshots.
 
 See [the parser guide](docs/parser.md) for architecture, message layouts,
 replay validation, terminal implementation, and test commands.
+
+The optional graphical viewer uses a producer replay thread and a consumer window:
+
+```powershell
+cmake -S . -B build-ninja -G Ninja -DCMAKE_CXX_COMPILER=g++ -DCMAKE_BUILD_TYPE=Release -DBUILD_VIEWER=ON
+cmake --build build-ninja --target itch_viewer --parallel 4
+.\build-ninja\itch_viewer.exe .\data\S101819-v50.txt --speed 100 --start 09:30:00
+```
+
+The first GUI configuration downloads pinned GLFW, Dear ImGui, and ImPlot sources
+into the build directory. Use **Fit entire book** for all levels, or center on the
+spread and zoom/pan. Pause, speed, restart, and stop controls stay responsive while
+the worker parses. See [the graphical viewer guide](docs/visualizer.md) for thread
+ownership, immutable snapshots, controls, dependencies, and verification.

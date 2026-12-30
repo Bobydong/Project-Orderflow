@@ -1,5 +1,5 @@
-#include "terminal_display.hpp"
-#include "book_replay.hpp"
+#include "terminal/terminal_display.hpp"
+#include "replay/book_replay.hpp"
 
 #include <cmath>
 #include <iostream>

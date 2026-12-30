@@ -1,5 +1,5 @@
-#include "printer.hpp"
-#include "decoder.hpp"
+#include "terminal/printer.hpp"
+#include "parser/decoder.hpp"
 
 #include <iomanip>
 #include <iostream>

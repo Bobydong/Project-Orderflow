@@ -24,48 +24,77 @@ The input may have a `.txt` extension, but its contents are binary. The current 
 - [14. Moving toward order-book replay](#14-moving-toward-order-book-replay)
 - [15. Reading order and glossary](#15-reading-order-and-glossary)
 - [16. Terminal display and playback](#16-terminal-display-and-playback)
+- [17. Graphical producer and consumer](#17-graphical-producer-and-consumer)
 
 ## 1. The files and their responsibilities
 
 ```text
 lib/
-|-- book_snapshot.hpp Owning depth snapshot types
-|-- terminal_display.hpp Display options, progress, clock, and terminal interface
-|-- messages.hpp    Decoded message structures
-|-- book_replay.hpp NVDA replay interface, tracked order state, and counters
-|-- framer.hpp      Record-reading interface and result enum
-|-- decoder.hpp     Public decoding function declarations
-`-- printer.hpp     Preview-printing function declarations
+|-- parser/
+|   |-- messages.hpp          Decoded message structures
+|   |-- decoder.hpp           Field-decoding interface
+|   `-- framer.hpp            Record-reading interface
+|-- replay/
+|   |-- book_replay.hpp       NVDA replay state and update interface
+|   |-- book_snapshot.hpp     Owning, UI-independent book snapshots
+|   |-- replay_clock.hpp      Shared market-time playback clock
+|   `-- replay_worker.hpp     Background producer and immutable publication
+|-- terminal/
+|   |-- printer.hpp           Plain-text message preview interface
+|   `-- terminal_display.hpp  Dashboard and terminal controls
+`-- viewer/
+    `-- order_book_chart.hpp  Graphical depth-chart interface
 
 src/
-|-- terminal_display.cpp CLI parsing, playback timing, formatting, and terminal I/O
-|-- book_replay.cpp Passive NVDA order-book updates and validation
-|-- framer.cpp      BinaryFILE length-prefix and payload reading
-|-- decoder.cpp     Layout validation and field extraction
-|-- printer.cpp     Human-readable output formatting
-`-- parser.cpp      main(), dispatch, counters, and session handling
+|-- parser/
+|   |-- parser.cpp            Application entry point and dispatch
+|   |-- decoder.cpp           Layout checks and field extraction
+|   `-- framer.cpp            BinaryFILE record extraction
+|-- replay/
+|   |-- book_replay.cpp       Passive order updates and snapshot aggregation
+|   |-- replay_clock.cpp      Playback pacing independent of rendering
+|   `-- replay_worker.cpp     Ordered replay on a producer thread
+|-- terminal/
+|   |-- printer.cpp           Plain-text message formatting
+|   `-- terminal_display.cpp  Dashboard rendering and keyboard handling
+`-- viewer/
+    |-- viewer.cpp            Window, controls, and consumer render loop
+    `-- order_book_chart.cpp  Full-depth bid/ask bars and plot interaction
 
 tests/
-|-- book_replay_tests.cpp         Selection and insertion tests
-|-- book_replay_updates_tests.cpp Executions, removals, replacement, and rejection tests
-`-- terminal_display_tests.cpp    Snapshot, clock, CLI, and display formatting tests
+|-- book_replay_tests.cpp
+|-- book_replay_updates_tests.cpp
+|-- terminal_display_tests.cpp
+`-- replay_worker_tests.cpp
 ```
 
-Headers live in the root `lib/` directory; implementations live in `src/`.
-CMake exposes `lib/` as a public include directory on `book_replay`, so the parser
-and replay tests inherit that search path. Includes such as `#include "decoder.hpp"`
-continue to work without adding relative directory paths to the source code.
+Headers under `lib/` and implementations under `src/` use matching `parser/`,
+`replay/`, `terminal/`, and `viewer/` module folders. The parser module handles binary
+records and decoded types; replay owns order state, snapshots, pacing, and the
+background worker; terminal owns text presentation; viewer owns graphical rendering.
+The terminal entry point is `src/parser/parser.cpp`; the graphical entry point is
+`src/viewer/viewer.cpp`. Each executable has its own `main()`.
+
+CMake exposes the root `lib/` directory as a public include directory, so includes
+use module-qualified names such as `#include "parser/decoder.hpp"` and
+`#include "replay/book_replay.hpp"`. Avoid `../` paths between source folders.
+`book_snapshot.hpp` belongs to replay because both displays consume snapshots
+independently of their rendering code. The terminal and graphical applications
+share the same framer, decoder, order-update rules, and playback clock.
 
 | File | Main question it answers |
 |---|---|
-| [messages.hpp](../lib/messages.hpp) | What C++ values represent a decoded message? |
-| [book_replay.hpp](../lib/book_replay.hpp), [book_replay.cpp](../src/book_replay.cpp) | Which decoded events belong to NVDA, and how do they change active orders? |
-| [framer.hpp](../lib/framer.hpp), [framer.cpp](../src/framer.cpp) | Which bytes belong to the next message? |
-| [decoder.hpp](../lib/decoder.hpp), [decoder.cpp](../src/decoder.cpp) | What do those payload bytes mean? |
-| [printer.hpp](../lib/printer.hpp), [printer.cpp](../src/printer.cpp) | How should the decoded values appear in the terminal? |
-| [parser.cpp](../src/parser.cpp) | Which component should run next, and when is the session complete? |
-| [book_snapshot.hpp](../lib/book_snapshot.hpp) | What price-level data does the display own? |
-| [terminal_display.hpp](../lib/terminal_display.hpp), [terminal_display.cpp](../src/terminal_display.cpp) | How are playback timing, terminal controls, and rendering handled? |
+| [messages.hpp](../lib/parser/messages.hpp) | What C++ values represent a decoded message? |
+| [book_replay.hpp](../lib/replay/book_replay.hpp), [book_replay.cpp](../src/replay/book_replay.cpp) | Which decoded events belong to NVDA, and how do they change active orders? |
+| [framer.hpp](../lib/parser/framer.hpp), [framer.cpp](../src/parser/framer.cpp) | Which bytes belong to the next message? |
+| [decoder.hpp](../lib/parser/decoder.hpp), [decoder.cpp](../src/parser/decoder.cpp) | What do those payload bytes mean? |
+| [printer.hpp](../lib/terminal/printer.hpp), [printer.cpp](../src/terminal/printer.cpp) | How should the decoded values appear in the terminal? |
+| [parser.cpp](../src/parser/parser.cpp) | Which component should run next, and when is the session complete? |
+| [book_snapshot.hpp](../lib/replay/book_snapshot.hpp) | What price-level data does the display own? |
+| [terminal_display.hpp](../lib/terminal/terminal_display.hpp), [terminal_display.cpp](../src/terminal/terminal_display.cpp) | How are playback timing, terminal controls, and rendering handled? |
+| [replay_clock.hpp](../lib/replay/replay_clock.hpp), [replay_clock.cpp](../src/replay/replay_clock.cpp) | How does feed time map to elapsed real time? |
+| [replay_worker.hpp](../lib/replay/replay_worker.hpp), [replay_worker.cpp](../src/replay/replay_worker.cpp) | How does the background producer replay and publish immutable snapshots? |
+| [viewer.cpp](../src/viewer/viewer.cpp), [order_book_chart.cpp](../src/viewer/order_book_chart.cpp) | How does the consumer display and control graphical playback? |
 
 ### Why separate headers and source files?
 
@@ -77,7 +106,7 @@ bool decode_add_order(const std::vector<char>& payload, AddOrder& order);
 
 The function body lives in `decoder.cpp`. `parser.cpp` includes the header so the compiler knows the function's parameters and return type. The linker later connects the call to its compiled implementation.
 
-Each `.cpp` is compiled separately. CMake links the resulting object files into one executable. There is still only one application entry point: `main()` in `parser.cpp`.
+Each `.cpp` is compiled separately. CMake links the resulting object files into libraries and executables. Each executable has one application entry point: `main()` in `parser.cpp` for `itch_parser`, or in `viewer.cpp` for `itch_viewer`.
 
 `#pragma once` at the top of each header prevents the same header from being processed multiple times within a single translation unit. It does not replace compiling the `.cpp` implementations.
 
@@ -107,16 +136,19 @@ That redirection saves standard output. Error messages still go to standard erro
 The relevant [CMake configuration](../CMakeLists.txt) is:
 
 ```cmake
+add_library(itch_core src/parser/framer.cpp src/parser/decoder.cpp)
+target_include_directories(itch_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/lib")
+target_compile_features(itch_core PUBLIC cxx_std_20)
+
 add_executable(itch_parser
-    src/parser.cpp
-    src/framer.cpp
-    src/decoder.cpp
-    src/printer.cpp
+    src/parser/parser.cpp
+    src/terminal/printer.cpp
 )
 target_compile_features(itch_parser PRIVATE cxx_std_20)
+target_link_libraries(itch_parser PRIVATE itch_core book_replay terminal_display)
 ```
 
-Headers are included by these source files; they do not need separate executable targets. `CMAKE_EXPORT_COMPILE_COMMANDS` also produces a compilation database for editor tooling when using Ninja. The executable links `book_replay` and `terminal_display`. The display library depends on the replay interface; `book_replay` links `clob` from the sibling `../clob-engine` checkout. Set `CLOB_ENGINE_SOURCE_DIR` during CMake configuration for another checkout location. Upstream benchmarks and their dependency download are disabled. The current target has no zlib dependency.
+Headers are included by these source files; they do not need separate executable targets. `CMAKE_EXPORT_COMPILE_COMMANDS` also produces a compilation database for editor tooling when using Ninja. The executable links `itch_core`, `book_replay`, and `terminal_display`. The display library depends on the replay interface and shared `replay_clock`; `book_replay` links `clob` from the sibling `../clob-engine` checkout. Set `CLOB_ENGINE_SOURCE_DIR` during CMake configuration for another checkout location. Upstream benchmarks and their dependency download are disabled. The current target has no zlib dependency. The optional graphical build and its dependencies are described in [visualizer.md](visualizer.md).
 
 Build and run both focused C++ replay tests with:
 
@@ -708,7 +740,7 @@ Layout validation is not complete protocol or book validation. The decoder does 
 
 The parser accepts uncompressed historical BinaryFILE input. It does not detect or decompress gzip, handle PCAP/network framing, calculate checksums, or verify archive integrity. Supplying a `.gz` file directly will not work.
 
-Before adding NVDA tracking, the parser refactor was checked against 38 small cases and a full-file output comparison for identical behavior. Those temporary checks are not a permanent parser test harness. Two focused C++ tests are registered with CTest. `nvda_insertions` ([source](../tests/book_replay_tests.cpp)) checks routing, insertion fields, price-level depth, FIFO, attribution retention, and invalid insertion input. `nvda_order_updates` ([source](../tests/book_replay_updates_tests.cpp)) checks partial/full executions and cancellations, deletion, replacement metadata and priority, invalid-update state preservation, and cross-symbol isolation. Both use explicit runtime checks that remain active in Release builds.
+Before adding NVDA tracking, the parser refactor was checked against 38 small cases and a full-file output comparison for identical behavior. Those temporary checks are not a permanent parser test harness. Two focused NVDA replay suites are registered with CTest, alongside the terminal and worker suites described below. `nvda_insertions` ([source](../tests/book_replay_tests.cpp)) checks routing, insertion fields, price-level depth, FIFO, attribution retention, and invalid insertion input. `nvda_order_updates` ([source](../tests/book_replay_updates_tests.cpp)) checks partial/full executions and cancellations, deletion, replacement metadata and priority, invalid-update state preservation, and cross-symbol isolation. Both use explicit runtime checks that remain active in Release builds.
 
 For the local `S101819-v50.txt` development dataset, the verified full scan reported:
 
@@ -883,11 +915,11 @@ Owning book snapshots and a live terminal depth display are now implemented. Use
 
 For a first pass, read these files in order:
 
-1. [messages.hpp](../lib/messages.hpp): understand what values each decoder produces.
-2. [framer.hpp](../lib/framer.hpp), then [framer.cpp](../src/framer.cpp): understand the record envelope and four outcomes.
-3. [decoder.hpp](../lib/decoder.hpp), then [decoder.cpp](../src/decoder.cpp): follow the endian helper and one decoder at a time.
-4. [parser.cpp](../src/parser.cpp): connect framing, dispatch, counters, and session handling.
-5. [printer.cpp](../src/printer.cpp): inspect how decoded values become display text.
+1. [messages.hpp](../lib/parser/messages.hpp): understand what values each decoder produces.
+2. [framer.hpp](../lib/parser/framer.hpp), then [framer.cpp](../src/parser/framer.cpp): understand the record envelope and four outcomes.
+3. [decoder.hpp](../lib/parser/decoder.hpp), then [decoder.cpp](../src/parser/decoder.cpp): follow the endian helper and one decoder at a time.
+4. [parser.cpp](../src/parser/parser.cpp): connect framing, dispatch, counters, and session handling.
+5. [printer.cpp](../src/terminal/printer.cpp): inspect how decoded values become display text.
 
 | Term | Meaning here |
 |---|---|
@@ -986,7 +1018,7 @@ The last feed type can concern any security, while the last NVDA event is a supp
 
 ### BookSnapshot: owning level data
 
-[book_snapshot.hpp](../lib/book_snapshot.hpp) defines `PriceLevelSnapshot` and `BookSnapshot`. The latter contains ordered bid/ask level vectors, total bid/ask shares, the active-order count, the selected locate, and full bid/ask price-level counts measured before the requested-depth limit.
+[book_snapshot.hpp](../lib/replay/book_snapshot.hpp) defines `PriceLevelSnapshot` and `BookSnapshot`. The latter contains ordered bid/ask level vectors, total bid/ask shares, the active-order count, the selected locate, and full bid/ask price-level counts measured before the requested-depth limit.
 
 `BookReplay::snapshot(levels)` is const. It iterates the active-reference map, groups remaining quantities by side and price, counts orders, sorts the price levels, and copies the requested depth into the result. It does not modify the passive book or replay metadata. The passive library has no public level iterator, so the display derives its levels from the already-maintained reference map rather than changing that external library.
 
@@ -1011,7 +1043,7 @@ The timestamp helper reads the common six-byte timestamp for display timing, inc
 
 ### ReplayClock and pacing
 
-`ReplayClock` maps feed time to `std::chrono::steady_clock`, whose passage is independent of changes to the system wall clock. It starts at the first eligible timestamp and computes how long a future event should wait at the selected multiplier. Earlier or backwards timestamps are processed without a negative delay; the parser never sorts or reorders messages.
+`ReplayClock`, declared in [replay_clock.hpp](../lib/replay/replay_clock.hpp) and implemented in [replay_clock.cpp](../src/replay/replay_clock.cpp), maps feed time to `std::chrono::steady_clock`, whose passage is independent of changes to the system wall clock. The terminal and graphical producer share this implementation. It starts at the first eligible timestamp and computes how long a future event should wait at the selected multiplier. Earlier or backwards timestamps are processed without a negative delay; the parser never sorts or reorders messages.
 
 A pause freezes the playback clock. Resuming moves its wall-time anchor so paused wall time does not advance market playback. A speed change preserves the current playback position. Switching from FAST to a paced speed anchors at the current committed timestamp, avoiding a wait based on a stale timestamp from the beginning of the file.
 
@@ -1047,3 +1079,51 @@ Build and run the local suites with:
 cmake --build build-ninja --target itch_parser book_replay_tests book_replay_updates_tests terminal_display_tests
 ctest --test-dir build-ninja --output-on-failure -R '^(nvda_insertions|nvda_order_updates|terminal_display)$' --no-tests=error
 ```
+
+## 17. Graphical producer and consumer
+
+The optional `itch_viewer` executable uses a background **producer** and a main-thread
+**consumer**. The producer owns the file stream, `BookReplay`, and playback clock.
+It reads records, decodes supported messages, and applies NVDA updates in file order.
+The consumer owns the window, processes controls, and draws the most recent snapshot.
+
+`ReplayWorker` in [replay_worker.hpp](../lib/replay/replay_worker.hpp) exposes
+`start()`, `set_paused()`, `set_speed()`, `request_stop()`, and `latest()`. Its
+implementation in [replay_worker.cpp](../src/replay/replay_worker.cpp) reuses the
+existing framing, decoding, and order-update components. The two application entry
+points have separate dispatch loops because their control and output lifecycles
+differ; the binary layouts and book mutation rules stay in shared modules.
+
+After applying events, the worker periodically builds a full-depth owning snapshot.
+It publishes a `std::shared_ptr<const WorkerSnapshot>` through a mutex-protected
+latest pointer. The window briefly locks to copy that pointer, then renders without
+holding the lock. Published objects are immutable, so the consumer cannot observe
+a half-applied update or access an invalidated live-book reference. The channel
+keeps the latest frame rather than accumulating an unlimited queue.
+
+Every input event still reaches the producer. A slow consumer can skip intermediate
+display snapshots without losing order updates. The default publication rate is
+10 Hz, independently of the window's rendering rate. Memory depends on active
+orders and current snapshots, rather than the size of the input file.
+
+[viewer.cpp](../src/viewer/viewer.cpp) owns GLFW, Dear ImGui, ImPlot, and the OpenGL
+context on the main thread. [order_book_chart.cpp](../src/viewer/order_book_chart.cpp)
+draws green bid bars to the left and red ask bars to the right, with price on the
+vertical axis and remaining shares on the horizontal axis. Every populated price
+level is included. The centered view shows the area near the best prices; **Fit
+entire book**, zoom, and pan expose other regions.
+
+Pause and speed requests use a separate control mutex and wake the producer's
+condition variable. Stop is cooperative through a `std::jthread` stop token.
+Restart and window shutdown stop and join the worker before releasing its state.
+Failures publish an error snapshot while preserving the last committed book.
+
+Enable the graphical build with `-DBUILD_VIEWER=ON` and build the `itch_viewer`
+target. That option fetches pinned graphics dependencies; ordinary parser and
+worker builds can leave it off. See [visualizer.md](visualizer.md) for complete
+build/run commands, controls, threading details, and verification instructions.
+
+The `replay_worker` CTest suite checks order lifecycle updates, immutable snapshots,
+pause/resume, stopping, errors, and multiple concurrent consumers. Together with
+the two NVDA suites and the terminal suite, four automated suites cover the shared
+replay and publication components.

@@ -1,7 +1,7 @@
 #pragma once
 
-#include "messages.hpp"
-#include "book_snapshot.hpp"
+#include "parser/messages.hpp"
+#include "replay/book_snapshot.hpp"
 #include "clob.hpp"
 
 #include <cstdint>
