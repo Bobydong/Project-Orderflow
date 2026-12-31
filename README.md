@@ -6,6 +6,7 @@ Headers in `lib/` and implementations in `src/` use matching module folders:
 
 - `parser/`: framing, field decoding, message types, and the application entry point.
 - `replay/`: order-book state, snapshots, shared playback clock, and producer worker.
+- `analytics/`: snapshot-based order-book pressure calculation.
 - `terminal/`: text previews and the interactive terminal dashboard.
 - `viewer/`: the graphical consumer window and interactive price-level chart.
 
@@ -52,3 +53,9 @@ into the build directory. Use **Fit entire book** for all levels, or center on t
 spread and zoom/pan. Pause, speed, restart, and stop controls stay responsive while
 the worker parses. See [the graphical viewer guide](docs/visualizer.md) for thread
 ownership, immutable snapshots, controls, dependencies, and verification.
+
+The graphical consumer also shows top-five-level order-book pressure:
+`(bid shares - ask shares) / (bid shares + ask shares)`. Positive values indicate
+more displayed bid shares; negative values indicate more displayed ask shares.
+The independent calculation lives in `analytics/order_book_pressure.hpp` and its
+matching source file. See [the pressure explanation](docs/visualizer.md#order-book-pressure).

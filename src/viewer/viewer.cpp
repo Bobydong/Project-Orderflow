@@ -1,4 +1,5 @@
 #include "viewer/order_book_chart.hpp"
+#include "viewer/pressure_display.hpp"
 #include "replay/replay_clock.hpp"
 #include "replay/replay_worker.hpp"
 
@@ -281,6 +282,8 @@ int main(int argc, char** argv) {
                 else ImGui::TextDisabled("--");
                 ImGui::EndTable();
             }
+            ImGui::Separator();
+            draw_order_book_pressure(current->book);
             ImGui::Separator();
             chart.draw(*current);
             ImGui::EndChild();

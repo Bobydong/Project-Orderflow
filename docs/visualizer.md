@@ -26,10 +26,57 @@ The input is the already-decompressed BinaryFILE, even when its extension is `.t
 - Best bid/ask, spread, active references, and total populated price levels summarize the latest published book.
 - Record count, file progress, elapsed time, and state describe producer progress.
 - Published and displayed snapshot counts distinguish worker publication from UI consumption.
+- Order-book pressure compares displayed bid/ask shares at the nearest five populated price levels per side.
 
 All populated levels are included in each graphical snapshot. The terminal's configured depth limit does not apply. The default chart follows a readable region around the best prices. **Fit entire book** exposes the full range; mouse-wheel zoom and dragging inspect individual regions. **Center on spread** resumes following the best prices. Manual mouse interaction turns following off so it does not fight the user's view.
 
 A very wide full-book price range can compress nearby bars. That is a scale issue, not missing book data. Zoom in, or select the centered view. An empty book at the end of the day is also valid: the producer does not clear it on completion, and bars disappear only as replay events remove orders.
+
+## Order-book pressure
+
+The consumer calls the independent C++ function
+`calculate_order_book_pressure(const BookSnapshot&, std::size_t levels = 5)`.
+It sums remaining shares at up to five populated prices on each side, then calculates:
+
+```text
+imbalance = (bid shares - ask shares) / (bid shares + ask shares)
+```
+
+For 30,000 bid shares and 10,000 ask shares, the result is `+0.500`. The range is
+`[-1, +1]`: positive means more displayed bid liquidity, zero means equal totals,
+and negative means more displayed ask liquidity. A nonempty bid-only book is `+1`;
+an ask-only book is `-1`. When both selected totals are zero, the optional result
+is absent and the widget shows **unavailable**, rather than claiming balance.
+
+The widget above the depth chart draws a signed bar and shows the actual selected
+share totals and number of levels. Its red/green sign describes liquidity balance;
+it does not describe execution direction or predict the next price move.
+
+The input vectors are already sorted best price first by the replay snapshot.
+The function reads their first `levels` entries without sorting, mutating them,
+reading the live book, or using full-side totals. Chart zoom and pan do not change
+the calculation. If fewer levels exist, it uses the available levels and reports
+their count. If the snapshot was depth-limited by another caller, it can only use
+the levels present; the graphical producer supplies full depth.
+
+Depth selection is a rank limit, **not a distance filter**. It excludes a distant
+sixth level when five closer levels exist, but a thin book can still include
+distant quotes among its first five levels. The verified $0.0001 bids and very
+high asks are not deleted or specially filtered. A future price-distance measure
+could address that separately.
+
+The calculation performs at most ten additions at the default depth and runs in
+the main-thread consumer when it draws a snapshot. It has no windowing dependency
+and creates no extra producer work, locks, worker threads, or retained history.
+Paused replay keeps the same value because the underlying snapshot stays fixed.
+Each result describes the currently published book, rather than every intervening
+event or order flow over a time interval.
+
+`OrderBookPressure` owns selected per-side share totals, requested/used level counts,
+and `std::optional<double> imbalance`. Integer side totals are checked for overflow;
+the ratio converts to floating point before subtraction and addition. Zero depth
+throws `std::invalid_argument`; an unrepresentable side total throws
+`std::overflow_error`. Empty or one-sided books are normal inputs.
 
 ## Controls
 
@@ -56,8 +103,11 @@ Playback timing is approximate and batched, as in the terminal viewer. A slow ma
 | [replay_clock.hpp](../lib/replay/replay_clock.hpp), [replay_clock.cpp](../src/replay/replay_clock.cpp) | Playback clock shared by terminal and graphical applications. |
 | [viewer.cpp](../src/viewer/viewer.cpp) | Main-thread window/event/render loop and controls. |
 | [order_book_chart.hpp](../lib/viewer/order_book_chart.hpp), [order_book_chart.cpp](../src/viewer/order_book_chart.cpp) | Consumer-side chart arrays, bar plotting, zoom, follow mode, and tooltips. |
+| [order_book_pressure.hpp](../lib/analytics/order_book_pressure.hpp), [order_book_pressure.cpp](../src/analytics/order_book_pressure.cpp) | Pure pressure calculation from sorted snapshot levels; independent of GUI and replay mutation. |
+| [pressure_display.hpp](../lib/viewer/pressure_display.hpp), [pressure_display.cpp](../src/viewer/pressure_display.cpp) | Consumer widget, signed pressure bar, and selected-depth totals. |
 | [ViewerDependencies.cmake](../cmake/ViewerDependencies.cmake) | Pinned graphics dependencies and their build targets. |
 | [replay_worker_tests.cpp](../tests/replay_worker_tests.cpp) | Threaded replay, immutable snapshots, controls, stop/error behavior, and concurrent readers. |
+| [order_book_pressure_tests.cpp](../tests/order_book_pressure_tests.cpp) | Depth selection, extremes, empty/one-sided books, numeric limits, and pressure after actual replay updates. |
 
 `itch_core` builds the existing framer and decoder once for both applications. `replay_worker` links that core, the passive replay library, the shared clock, and standard C++ thread support. It has no windowing dependency, so its tests run without a graphics context. `itch_viewer` additionally links the GUI libraries.
 
@@ -137,11 +187,11 @@ Exact source revisions and archive hashes are recorded in `cmake/ViewerDependenc
 
 ## Verification
 
-Build and run the four non-graphical suites:
+Build and run the five non-graphical project suites:
 
 ```powershell
-cmake --build build-ninja --target book_replay_tests book_replay_updates_tests terminal_display_tests replay_worker_tests
-ctest --test-dir build-ninja --output-on-failure -R '^(nvda_insertions|nvda_order_updates|terminal_display|replay_worker)$' --no-tests=error
+cmake --build build-ninja --target book_replay_tests book_replay_updates_tests terminal_display_tests replay_worker_tests order_book_pressure_tests
+ctest --test-dir build-ninja --output-on-failure -R '^(nvda_insertions|nvda_order_updates|terminal_display|replay_worker|order_book_pressure)$' --no-tests=error
 ```
 
 The worker checks use small synthetic binary sessions. They cover the full order lifecycle, publication consistency, snapshots remaining unchanged after later events, pause/resume during a market-time gap, stop while paused, missing files, rejected updates, and four concurrent readers.

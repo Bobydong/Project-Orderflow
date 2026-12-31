@@ -39,11 +39,14 @@ lib/
 |   |-- book_snapshot.hpp     Owning, UI-independent book snapshots
 |   |-- replay_clock.hpp      Shared market-time playback clock
 |   `-- replay_worker.hpp     Background producer and immutable publication
+|-- analytics/
+|   `-- order_book_pressure.hpp  Snapshot imbalance calculation and result
 |-- terminal/
 |   |-- printer.hpp           Plain-text message preview interface
 |   `-- terminal_display.hpp  Dashboard and terminal controls
 `-- viewer/
-    `-- order_book_chart.hpp  Graphical depth-chart interface
+    |-- order_book_chart.hpp  Graphical depth-chart interface
+    `-- pressure_display.hpp Consumer pressure widget interface
 
 src/
 |-- parser/
@@ -54,24 +57,29 @@ src/
 |   |-- book_replay.cpp       Passive order updates and snapshot aggregation
 |   |-- replay_clock.cpp      Playback pacing independent of rendering
 |   `-- replay_worker.cpp     Ordered replay on a producer thread
+|-- analytics/
+|   `-- order_book_pressure.cpp  Pure top-depth share imbalance calculation
 |-- terminal/
 |   |-- printer.cpp           Plain-text message formatting
 |   `-- terminal_display.cpp  Dashboard rendering and keyboard handling
 `-- viewer/
     |-- viewer.cpp            Window, controls, and consumer render loop
-    `-- order_book_chart.cpp  Full-depth bid/ask bars and plot interaction
+    |-- order_book_chart.cpp  Full-depth bid/ask bars and plot interaction
+    `-- pressure_display.cpp Pressure bar and selected liquidity totals
 
 tests/
 |-- book_replay_tests.cpp
 |-- book_replay_updates_tests.cpp
 |-- terminal_display_tests.cpp
-`-- replay_worker_tests.cpp
+|-- replay_worker_tests.cpp
+`-- order_book_pressure_tests.cpp
 ```
 
 Headers under `lib/` and implementations under `src/` use matching `parser/`,
-`replay/`, `terminal/`, and `viewer/` module folders. The parser module handles binary
+`replay/`, `analytics/`, `terminal/`, and `viewer/` module folders. The parser module handles binary
 records and decoded types; replay owns order state, snapshots, pacing, and the
-background worker; terminal owns text presentation; viewer owns graphical rendering.
+background worker; analytics computes snapshot metrics; terminal owns text presentation;
+viewer owns graphical rendering.
 The terminal entry point is `src/parser/parser.cpp`; the graphical entry point is
 `src/viewer/viewer.cpp`. Each executable has its own `main()`.
 
@@ -1125,5 +1133,25 @@ build/run commands, controls, threading details, and verification instructions.
 
 The `replay_worker` CTest suite checks order lifecycle updates, immutable snapshots,
 pause/resume, stopping, errors, and multiple concurrent consumers. Together with
-the two NVDA suites and the terminal suite, four automated suites cover the shared
-replay and publication components.
+the two NVDA suites, terminal suite, and pressure suite, five automated project
+suites cover replay, publication, presentation, and analytics.
+
+### Consumer order-book pressure
+
+[order_book_pressure.hpp](../lib/analytics/order_book_pressure.hpp) declares the pure
+`calculate_order_book_pressure(snapshot, levels)` function. Its default depth is
+five populated prices on each side. The implementation in
+[order_book_pressure.cpp](../src/analytics/order_book_pressure.cpp) sums their
+remaining shares and returns `(bid - ask) / (bid + ask)`, selected totals, and actual
+level counts. An empty book returns no imbalance value; a nonempty one-sided book
+returns `+1` for bids or `-1` for asks. The function reads already-sorted snapshot
+vectors and never accesses or modifies the producer's live book.
+
+[pressure_display.cpp](../src/viewer/pressure_display.cpp) calls this function from
+the main-thread consumer and draws its signed bar, score, and totals above the
+depth chart. The score describes displayed liquidity at the selected prices,
+rather than executions or a history of order flow. A five-level limit excludes
+deeper levels but can still include distant prices when few nearer levels exist.
+See [the pressure guide](visualizer.md#order-book-pressure) for the precise behavior
+and edge cases. The focused test suite verifies depth selection, distant sixth
+levels, numeric limits, and changing pressure after real replay updates.
