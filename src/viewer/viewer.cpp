@@ -1,5 +1,6 @@
 #include "viewer/order_book_chart.hpp"
 #include "viewer/pressure_display.hpp"
+#include "viewer/pressure_history_chart.hpp"
 #include "replay/replay_clock.hpp"
 #include "replay/replay_worker.hpp"
 
@@ -184,6 +185,7 @@ int main(int argc, char** argv) {
         std::unique_ptr<ReplayWorker> worker;
         std::shared_ptr<const WorkerSnapshot> current = std::make_shared<WorkerSnapshot>();
         OrderBookChart chart;
+        PressureHistoryChart pressure_history;
         std::uint64_t displayed_snapshots = 0, last_generation = 0;
         auto load = [&] {
             std::uint64_t start;
@@ -193,6 +195,7 @@ int main(int argc, char** argv) {
             worker = std::make_unique<ReplayWorker>(ReplaySettings{path.data(),selected_speed,start,10});
             current = std::make_shared<WorkerSnapshot>();
             chart.reset(); displayed_snapshots = 0; last_generation = 0; selected_paused = false;
+            pressure_history.reset();
             worker->start();
         };
         if (std::filesystem::exists(options.path)) load();
@@ -202,7 +205,11 @@ int main(int argc, char** argv) {
             glfwPollEvents();
             if (worker) {
                 current = worker->latest();
-                if (current->generation != last_generation) { last_generation = current->generation; ++displayed_snapshots; }
+                if (current->generation != last_generation) {
+                    last_generation = current->generation;
+                    ++displayed_snapshots;
+                    pressure_history.observe(*current);
+                }
             }
             ImGui_ImplOpenGL2_NewFrame(); ImGui_ImplGlfw_NewFrame(); ImGui::NewFrame();
             if (!ImGui::GetIO().WantTextInput) {
@@ -284,6 +291,8 @@ int main(int argc, char** argv) {
             }
             ImGui::Separator();
             draw_order_book_pressure(current->book);
+            ImGui::Separator();
+            pressure_history.draw();
             ImGui::Separator();
             chart.draw(*current);
             ImGui::EndChild();

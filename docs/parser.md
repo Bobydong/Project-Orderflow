@@ -40,13 +40,15 @@ lib/
 |   |-- replay_clock.hpp      Shared market-time playback clock
 |   `-- replay_worker.hpp     Background producer and immutable publication
 |-- analytics/
-|   `-- order_book_pressure.hpp  Snapshot imbalance calculation and result
+|   |-- order_book_pressure.hpp  Snapshot imbalance calculation and result
+|   `-- pressure_history.hpp     Bounded consumer history of pressure samples
 |-- terminal/
 |   |-- printer.hpp           Plain-text message preview interface
 |   `-- terminal_display.hpp  Dashboard and terminal controls
 `-- viewer/
     |-- order_book_chart.hpp  Graphical depth-chart interface
-    `-- pressure_display.hpp Consumer pressure widget interface
+    |-- pressure_display.hpp Consumer pressure widget interface
+    `-- pressure_history_chart.hpp  Replay-time pressure plot interface
 
 src/
 |-- parser/
@@ -58,21 +60,24 @@ src/
 |   |-- replay_clock.cpp      Playback pacing independent of rendering
 |   `-- replay_worker.cpp     Ordered replay on a producer thread
 |-- analytics/
-|   `-- order_book_pressure.cpp  Pure top-depth share imbalance calculation
+|   |-- order_book_pressure.cpp  Pure top-depth share imbalance calculation
+|   `-- pressure_history.cpp     Ring storage and progress deduplication
 |-- terminal/
 |   |-- printer.cpp           Plain-text message formatting
 |   `-- terminal_display.cpp  Dashboard rendering and keyboard handling
 `-- viewer/
     |-- viewer.cpp            Window, controls, and consumer render loop
     |-- order_book_chart.cpp  Full-depth bid/ask bars and plot interaction
-    `-- pressure_display.cpp Pressure bar and selected liquidity totals
+    |-- pressure_display.cpp Pressure bar and selected liquidity totals
+    `-- pressure_history_chart.cpp  Consumer history sampling and rendering
 
 tests/
 |-- book_replay_tests.cpp
 |-- book_replay_updates_tests.cpp
 |-- terminal_display_tests.cpp
 |-- replay_worker_tests.cpp
-`-- order_book_pressure_tests.cpp
+|-- order_book_pressure_tests.cpp
+`-- pressure_history_tests.cpp
 ```
 
 Headers under `lib/` and implementations under `src/` use matching `parser/`,
@@ -1133,8 +1138,8 @@ build/run commands, controls, threading details, and verification instructions.
 
 The `replay_worker` CTest suite checks order lifecycle updates, immutable snapshots,
 pause/resume, stopping, errors, and multiple concurrent consumers. Together with
-the two NVDA suites, terminal suite, and pressure suite, five automated project
-suites cover replay, publication, presentation, and analytics.
+the two NVDA suites, terminal suite, pressure suite, and pressure-history suite,
+six automated project suites cover replay, publication, presentation, and analytics.
 
 ### Consumer order-book pressure
 
@@ -1155,3 +1160,13 @@ deeper levels but can still include distant prices when few nearer levels exist.
 See [the pressure guide](visualizer.md#order-book-pressure) for the precise behavior
 and edge cases. The focused test suite verifies depth selection, distant sixth
 levels, numeric limits, and changing pressure after real replay updates.
+
+The consumer also feeds these results into [PressureHistory](../lib/analytics/pressure_history.hpp),
+a fixed-capacity 3,600-sample ring. Samples own replay timestamps, committed record
+counts, and optional pressure values. Only advancing record counts add samples;
+paused/status-only publications do not fill the buffer. The chart in
+[pressure_history_chart.cpp](../src/viewer/pressure_history_chart.cpp) plots the
+retained values against replay time, with gaps for unavailable pressure. Restart
+clears history. This sampled scalar history does not retain old books or reconstruct
+every event. See [the history guide](visualizer.md#pressure-history) for controls,
+sampling limits, and timestamp behavior.

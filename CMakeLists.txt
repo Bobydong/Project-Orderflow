@@ -29,7 +29,7 @@ find_package(Threads REQUIRED)
 add_library(replay_worker src/replay/replay_worker.cpp)
 target_link_libraries(replay_worker PUBLIC itch_core book_replay replay_clock Threads::Threads)
 
-add_library(order_book_pressure src/analytics/order_book_pressure.cpp)
+add_library(order_book_pressure src/analytics/order_book_pressure.cpp src/analytics/pressure_history.cpp)
 target_include_directories(order_book_pressure PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/lib")
 target_compile_features(order_book_pressure PUBLIC cxx_std_20)
 
@@ -64,9 +64,13 @@ add_executable(order_book_pressure_tests tests/order_book_pressure_tests.cpp)
 target_link_libraries(order_book_pressure_tests PRIVATE order_book_pressure book_replay)
 add_test(NAME order_book_pressure COMMAND order_book_pressure_tests)
 
+add_executable(pressure_history_tests tests/pressure_history_tests.cpp)
+target_link_libraries(pressure_history_tests PRIVATE order_book_pressure)
+add_test(NAME pressure_history COMMAND pressure_history_tests)
+
 option(BUILD_VIEWER "Build the GLFW/ImGui/ImPlot graphical replay viewer" OFF)
 if(BUILD_VIEWER)
     include(cmake/ViewerDependencies.cmake)
-    add_executable(itch_viewer src/viewer/viewer.cpp src/viewer/order_book_chart.cpp src/viewer/pressure_display.cpp)
+    add_executable(itch_viewer src/viewer/viewer.cpp src/viewer/order_book_chart.cpp src/viewer/pressure_display.cpp src/viewer/pressure_history_chart.cpp)
     target_link_libraries(itch_viewer PRIVATE replay_worker order_book_pressure viewer_implot)
 endif()

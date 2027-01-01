@@ -16,7 +16,7 @@ The first GUI configuration downloads three pinned source archives and checks th
 
 The input is the already-decompressed BinaryFILE, even when its extension is `.txt`. The default input path is `data/S101819-v50.txt`. If it exists, playback starts automatically; otherwise, enter a path in the window and click **Load / Restart**. The default speed is 100x, beginning paced playback at 09:30:00.
 
-`--start` does not seek past earlier messages. They still rebuild the order book at maximum speed, then pacing begins at the first eligible timestamp. There is no backwards seek or retained history: restart reconstructs state from the beginning.
+`--start` does not seek past earlier messages. They still rebuild the order book at maximum speed, then pacing begins at the first eligible timestamp. There is no backwards seek or retained book history: restart reconstructs state from the beginning and clears the pressure-history chart.
 
 ## What the window shows
 
@@ -67,7 +67,8 @@ could address that separately.
 
 The calculation performs at most ten additions at the default depth and runs in
 the main-thread consumer when it draws a snapshot. It has no windowing dependency
-and creates no extra producer work, locks, worker threads, or retained history.
+and creates no extra producer work, locks, or worker threads. The separate chart
+described below retains a bounded history of these scalar results.
 Paused replay keeps the same value because the underlying snapshot stays fixed.
 Each result describes the currently published book, rather than every intervening
 event or order flow over a time interval.
@@ -77,6 +78,43 @@ and `std::optional<double> imbalance`. Integer side totals are checked for overf
 the ratio converts to floating point before subtraction and addition. Zero depth
 throws `std::invalid_argument`; an unrepresentable side total throws
 `std::overflow_error`. Empty or one-sided books are normal inputs.
+
+## Pressure history
+
+The consumer now plots top-five pressure against **replay time**, with a fixed
+vertical scale of `-1` to `+1` and a reference line at zero. The default view follows
+the latest retained timestamp over a 60-second replay window. Drag **Replay
+seconds** to change that window (1–3,600 seconds). Mouse-wheel zoom or dragging
+turns follow off; **Follow replay** resumes it. **Fit retained** fits every retained
+sample horizontally. Hover near a sample to inspect its original timestamp,
+pressure, and committed record count.
+
+`PressureHistory` is a fixed-capacity ring buffer with 3,600 entries. Appending
+after it fills overwrites the oldest entry. Each entry owns only the record count,
+nanosecond timestamp, and optional imbalance; no old book snapshots are retained.
+Chart arrays are rebuilt when a sample is appended and remain bounded by the same
+capacity. This limit is a sample count, not a guaranteed duration: replay speed,
+publication frequency, and the consumer's rendering rate determine the replay-time
+span available. The time-window control cannot recover overwritten samples.
+
+The main loop observes each newly consumed generation once. The buffer accepts a
+sample only when its committed record count advances. It therefore avoids repeated
+points while paused, while waiting for a future event, or after completion, even
+if status-only snapshots are published. Different records with the same timestamp
+are retained. Original timestamps and consumption order are preserved, including
+backward feed timestamps; the line can backtrack in that case. The following window
+uses the maximum retained timestamp.
+
+An unavailable pressure becomes a NaN plotting value, creating a gap instead of a
+false zero reading. A single valid sample is visible as a marker. Restart clears
+the buffer and chart arrays and resumes follow mode. Pause retains the chart, and
+completion/stop leave it visible until restart or shutdown. Nothing is saved to disk.
+
+This is sampled consumer history, not an event-complete order-flow series. A slow
+consumer can miss intermediate publications, and fast catch-up can span large
+amounts of replay time between samples. Lines connect available readings and do
+not reconstruct missing events. The pressure formula and depth selection remain
+the same as the current indicator; order-flow measurements are a later component.
 
 ## Controls
 
@@ -105,9 +143,12 @@ Playback timing is approximate and batched, as in the terminal viewer. A slow ma
 | [order_book_chart.hpp](../lib/viewer/order_book_chart.hpp), [order_book_chart.cpp](../src/viewer/order_book_chart.cpp) | Consumer-side chart arrays, bar plotting, zoom, follow mode, and tooltips. |
 | [order_book_pressure.hpp](../lib/analytics/order_book_pressure.hpp), [order_book_pressure.cpp](../src/analytics/order_book_pressure.cpp) | Pure pressure calculation from sorted snapshot levels; independent of GUI and replay mutation. |
 | [pressure_display.hpp](../lib/viewer/pressure_display.hpp), [pressure_display.cpp](../src/viewer/pressure_display.cpp) | Consumer widget, signed pressure bar, and selected-depth totals. |
+| [pressure_history.hpp](../lib/analytics/pressure_history.hpp), [pressure_history.cpp](../src/analytics/pressure_history.cpp) | GUI-independent ring buffer, progress deduplication, replay timestamps, and optional pressure samples. |
+| [pressure_history_chart.hpp](../lib/viewer/pressure_history_chart.hpp), [pressure_history_chart.cpp](../src/viewer/pressure_history_chart.cpp) | Consumer sampling, bounded plotting arrays, replay-time axis, follow/fit controls, and hover details. |
 | [ViewerDependencies.cmake](../cmake/ViewerDependencies.cmake) | Pinned graphics dependencies and their build targets. |
 | [replay_worker_tests.cpp](../tests/replay_worker_tests.cpp) | Threaded replay, immutable snapshots, controls, stop/error behavior, and concurrent readers. |
 | [order_book_pressure_tests.cpp](../tests/order_book_pressure_tests.cpp) | Depth selection, extremes, empty/one-sided books, numeric limits, and pressure after actual replay updates. |
+| [pressure_history_tests.cpp](../tests/pressure_history_tests.cpp) | Ring wraparound, capacity bounds, duplicate progress, unavailable values, restart, and snapshot-derived history. |
 
 `itch_core` builds the existing framer and decoder once for both applications. `replay_worker` links that core, the passive replay library, the shared clock, and standard C++ thread support. It has no windowing dependency, so its tests run without a graphics context. `itch_viewer` additionally links the GUI libraries.
 
@@ -187,11 +228,11 @@ Exact source revisions and archive hashes are recorded in `cmake/ViewerDependenc
 
 ## Verification
 
-Build and run the five non-graphical project suites:
+Build and run the six non-graphical project suites:
 
 ```powershell
-cmake --build build-ninja --target book_replay_tests book_replay_updates_tests terminal_display_tests replay_worker_tests order_book_pressure_tests
-ctest --test-dir build-ninja --output-on-failure -R '^(nvda_insertions|nvda_order_updates|terminal_display|replay_worker|order_book_pressure)$' --no-tests=error
+cmake --build build-ninja --target book_replay_tests book_replay_updates_tests terminal_display_tests replay_worker_tests order_book_pressure_tests pressure_history_tests
+ctest --test-dir build-ninja --output-on-failure -R '^(nvda_insertions|nvda_order_updates|terminal_display|replay_worker|order_book_pressure|pressure_history)$' --no-tests=error
 ```
 
 The worker checks use small synthetic binary sessions. They cover the full order lifecycle, publication consistency, snapshots remaining unchanged after later events, pause/resume during a market-time gap, stop while paused, missing files, rejected updates, and four concurrent readers.

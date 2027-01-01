@@ -6,7 +6,7 @@ Headers in `lib/` and implementations in `src/` use matching module folders:
 
 - `parser/`: framing, field decoding, message types, and the application entry point.
 - `replay/`: order-book state, snapshots, shared playback clock, and producer worker.
-- `analytics/`: snapshot-based order-book pressure calculation.
+- `analytics/`: snapshot-based pressure calculation and bounded pressure history.
 - `terminal/`: text previews and the interactive terminal dashboard.
 - `viewer/`: the graphical consumer window and interactive price-level chart.
 
@@ -59,3 +59,8 @@ The graphical consumer also shows top-five-level order-book pressure:
 more displayed bid shares; negative values indicate more displayed ask shares.
 The independent calculation lives in `analytics/order_book_pressure.hpp` and its
 matching source file. See [the pressure explanation](docs/visualizer.md#order-book-pressure).
+
+The pressure-history chart records new consumed snapshots against replay time.
+It retains up to 3,600 samples, supports a following time window, zoom/pan, and
+**Fit retained**, and resets on replay restart. Empty-book readings create gaps.
+See [the history explanation](docs/visualizer.md#pressure-history).
