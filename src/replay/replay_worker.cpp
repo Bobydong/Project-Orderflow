@@ -25,8 +25,23 @@ const char* replay_state_name(ReplayState state) {
 }
 
 namespace {
+SideOrderFlow& side_flow(OrderFlowTotals& change, char side) {
+    change.events = 1;
+    return side == 'B' ? change.bid : change.ask;
+}
+
+// Capture resting side/quantity before an execution, deletion, or replacement
+// invalidates the reference. The caller discards this delta if replay rejects it.
+SideOrderFlow* resting_flow(OrderFlowTotals& change, const BookReplay& book,
+                           const MessageHeader& header, std::uint64_t reference) {
+    if (!book.tracks(header)) return nullptr;
+    const auto* tracked = book.find_order(reference);
+    if (!tracked) return nullptr;
+    return &side_flow(change, tracked->order.side == clob::Side::BUY ? 'B' : 'S');
+}
+
 bool apply_payload(const std::vector<char>& payload, BookReplay& book,
-                   bool& last_end, WorkerSnapshot& progress) {
+                   bool& last_end, WorkerSnapshot& progress, OrderFlowTotals& change) {
     last_end = false;
     switch (payload[0]) {
         case 'S': {
@@ -42,31 +57,50 @@ bool apply_payload(const std::vector<char>& payload, BookReplay& book,
         }
         case 'A': {
             AddOrder event;
-            return decode_add_order(payload, event) && book.on_add_order(event);
+            if (!decode_add_order(payload, event)) return false;
+            if (book.tracks(event.header)) side_flow(change,event.side).added = event.shares;
+            return book.on_add_order(event);
         }
         case 'F': {
             AttributedAddOrder event;
-            return decode_attributed_add_order(payload, event) && book.on_attributed_add_order(event);
+            if (!decode_attributed_add_order(payload, event)) return false;
+            if (book.tracks(event.order.header)) side_flow(change,event.order.side).added = event.order.shares;
+            return book.on_attributed_add_order(event);
         }
         case 'E': {
             OrderExecuted event;
-            return decode_order_executed(payload, event) && book.on_order_executed(event);
+            if (!decode_order_executed(payload, event)) return false;
+            if (auto* side = resting_flow(change,book,event.header,event.order_reference)) side->executed = event.executed_shares;
+            return book.on_order_executed(event);
         }
         case 'C': {
             OrderExecutedWithPrice event;
-            return decode_order_executed_with_price(payload, event) && book.on_order_executed_with_price(event);
+            if (!decode_order_executed_with_price(payload, event)) return false;
+            if (auto* side = resting_flow(change,book,event.execution.header,event.execution.order_reference))
+                side->executed = event.execution.executed_shares;
+            return book.on_order_executed_with_price(event);
         }
         case 'X': {
             OrderCancel event;
-            return decode_order_cancel(payload, event) && book.on_order_cancel(event);
+            if (!decode_order_cancel(payload, event)) return false;
+            if (auto* side = resting_flow(change,book,event.header,event.order_reference)) side->cancelled = event.canceled_shares;
+            return book.on_order_cancel(event);
         }
         case 'D': {
             OrderDelete event;
-            return decode_order_delete(payload, event) && book.on_order_delete(event);
+            if (!decode_order_delete(payload, event)) return false;
+            if (auto* side = resting_flow(change,book,event.header,event.order_reference))
+                side->cancelled = static_cast<std::uint64_t>(book.find_order(event.order_reference)->order.size);
+            return book.on_order_delete(event);
         }
         case 'U': {
             OrderReplace event;
-            return decode_order_replace(payload, event) && book.on_order_replace(event);
+            if (!decode_order_replace(payload, event)) return false;
+            if (auto* side = resting_flow(change,book,event.header,event.original_order_reference)) {
+                side->replacement_removed = static_cast<std::uint64_t>(book.find_order(event.original_order_reference)->order.size);
+                side->replacement_added = event.shares;
+            }
+            return book.on_order_replace(event);
         }
         default: ++progress.skipped; return true;
     }
@@ -124,6 +158,7 @@ void ReplayWorker::run(std::stop_token stop) {
     auto last_publication = began - std::chrono::seconds(1);
     ReplayClock playback(settings_.speed, settings_.start_ns);
     BookReplay book;
+    OrderFlow order_flow;
     WorkerSnapshot progress;
     std::uint64_t last_checkpoint = 0;
     bool last_end = false;
@@ -147,6 +182,7 @@ void ReplayWorker::run(std::stop_token stop) {
         // All expensive copying/aggregation happens outside the publication lock.
         auto next = std::make_shared<WorkerSnapshot>(progress);
         next->book = book.snapshot(std::numeric_limits<std::size_t>::max());
+        next->order_flow = order_flow.snapshot();
         next->applied = {book.add_orders(), book.attributed_add_orders(), book.order_executions(),
                          book.priced_order_executions(), book.order_cancels(), book.order_deletes(),
                          book.order_replacements()};
@@ -207,11 +243,14 @@ void ReplayWorker::run(std::stop_token stop) {
             }
             if (stop.stop_requested()) break;
 
-            if (!apply_payload(payload, book, last_end, progress)) {
+            OrderFlowTotals change;
+            if (!apply_payload(payload, book, last_end, progress, change)) {
                 fail("Type " + std::string(1, payload[0]) + " decoding/replay rejected at record " +
                      std::to_string(progress.records + 1) + "; see console diagnostics");
                 return;
             }
+            if (change.events) order_flow.record(timestamp,change);
+            else order_flow.advance(timestamp);
             ++progress.records;
             progress.bytes += payload.size() + 2;
             progress.timestamp_ns = timestamp;

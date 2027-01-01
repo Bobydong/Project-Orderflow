@@ -1,6 +1,7 @@
 #pragma once
 
 #include "replay/book_snapshot.hpp"
+#include "analytics/order_flow.hpp"
 
 #include <array>
 #include <condition_variable>
@@ -25,6 +26,7 @@ struct ReplaySettings {
 // Every field is owned. Published instances are shared as const and never mutated.
 struct WorkerSnapshot {
     BookSnapshot book;
+    OrderFlowSnapshot order_flow;
     ReplayState state = ReplayState::idle;
     std::uint64_t generation{}, records{}, bytes{}, file_bytes{}, timestamp_ns{}, skipped{};
     std::array<std::uint64_t, 7> applied{}; // A F E C X D U

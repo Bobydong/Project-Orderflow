@@ -1,6 +1,7 @@
 #include "viewer/order_book_chart.hpp"
 #include "viewer/pressure_display.hpp"
 #include "viewer/pressure_history_chart.hpp"
+#include "viewer/order_flow_display.hpp"
 #include "replay/replay_clock.hpp"
 #include "replay/replay_worker.hpp"
 
@@ -267,6 +268,7 @@ int main(int argc, char** argv) {
                         static_cast<unsigned long long>(current->book.ask_levels));
             ImGui::Text("Published snapshots: %llu",static_cast<unsigned long long>(current->generation));
             ImGui::Text("Displayed snapshots: %llu",static_cast<unsigned long long>(displayed_snapshots));
+            draw_order_flow(current->order_flow);
             if (!current->error.empty()) { ImGui::Separator(); ImGui::TextWrapped("%s",current->error.c_str()); }
             ImGui::EndChild();
             ImGui::SameLine();

@@ -41,14 +41,16 @@ lib/
 |   `-- replay_worker.hpp     Background producer and immutable publication
 |-- analytics/
 |   |-- order_book_pressure.hpp  Snapshot imbalance calculation and result
-|   `-- pressure_history.hpp     Bounded consumer history of pressure samples
+|   |-- pressure_history.hpp     Bounded consumer history of pressure samples
+|   `-- order_flow.hpp           Producer rolling/cumulative displayed-order flow
 |-- terminal/
 |   |-- printer.hpp           Plain-text message preview interface
 |   `-- terminal_display.hpp  Dashboard and terminal controls
 `-- viewer/
     |-- order_book_chart.hpp  Graphical depth-chart interface
     |-- pressure_display.hpp Consumer pressure widget interface
-    `-- pressure_history_chart.hpp  Replay-time pressure plot interface
+    |-- pressure_history_chart.hpp  Replay-time pressure plot interface
+    `-- order_flow_display.hpp   Consumer flow-table interface
 
 src/
 |-- parser/
@@ -61,7 +63,8 @@ src/
 |   `-- replay_worker.cpp     Ordered replay on a producer thread
 |-- analytics/
 |   |-- order_book_pressure.cpp  Pure top-depth share imbalance calculation
-|   `-- pressure_history.cpp     Ring storage and progress deduplication
+|   |-- pressure_history.cpp     Ring storage and progress deduplication
+|   `-- order_flow.cpp           Replay-time window and volume accounting
 |-- terminal/
 |   |-- printer.cpp           Plain-text message formatting
 |   `-- terminal_display.cpp  Dashboard rendering and keyboard handling
@@ -69,7 +72,8 @@ src/
     |-- viewer.cpp            Window, controls, and consumer render loop
     |-- order_book_chart.cpp  Full-depth bid/ask bars and plot interaction
     |-- pressure_display.cpp Pressure bar and selected liquidity totals
-    `-- pressure_history_chart.cpp  Consumer history sampling and rendering
+    |-- pressure_history_chart.cpp  Consumer history sampling and rendering
+    `-- order_flow_display.cpp   Rolling bid/ask flow table
 
 tests/
 |-- book_replay_tests.cpp
@@ -77,13 +81,14 @@ tests/
 |-- terminal_display_tests.cpp
 |-- replay_worker_tests.cpp
 |-- order_book_pressure_tests.cpp
-`-- pressure_history_tests.cpp
+|-- pressure_history_tests.cpp
+`-- order_flow_tests.cpp
 ```
 
 Headers under `lib/` and implementations under `src/` use matching `parser/`,
 `replay/`, `analytics/`, `terminal/`, and `viewer/` module folders. The parser module handles binary
 records and decoded types; replay owns order state, snapshots, pacing, and the
-background worker; analytics computes snapshot metrics; terminal owns text presentation;
+background worker; analytics computes pressure and order-flow metrics; terminal owns text presentation;
 viewer owns graphical rendering.
 The terminal entry point is `src/parser/parser.cpp`; the graphical entry point is
 `src/viewer/viewer.cpp`. Each executable has its own `main()`.
@@ -1139,7 +1144,8 @@ build/run commands, controls, threading details, and verification instructions.
 The `replay_worker` CTest suite checks order lifecycle updates, immutable snapshots,
 pause/resume, stopping, errors, and multiple concurrent consumers. Together with
 the two NVDA suites, terminal suite, pressure suite, and pressure-history suite,
-six automated project suites cover replay, publication, presentation, and analytics.
+seven automated project suites (including order flow) cover replay, publication,
+presentation, and analytics.
 
 ### Consumer order-book pressure
 
@@ -1170,3 +1176,21 @@ retained values against replay time, with gaps for unavailable pressure. Restart
 clears history. This sampled scalar history does not retain old books or reconstruct
 every event. See [the history guide](visualizer.md#pressure-history) for controls,
 sampling limits, and timestamp behavior.
+
+### Producer order flow
+
+[OrderFlow](../lib/analytics/order_flow.hpp) accumulates every successfully applied
+NVDA A/F/E/C/X/D/U update in the producer. Dispatch captures the resting side and
+remaining quantity before deletions/replacements invalidate the old reference;
+rejected updates do not contribute. The accumulator tracks added, cancelled,
+executed, replacement-added, and replacement-removed shares per side over an exact
+rolling 10-second replay-time window, plus cumulative totals. Other committed
+messages advance the window so old activity expires even when NVDA is quiet.
+
+The producer copies these totals into `WorkerSnapshot::order_flow`. The consumer
+table reads the immutable copy, so skipped render frames cannot drop underlying
+flow events. Ask executions contribute positively to the displayed execution
+imbalance; bid executions contribute negatively. This describes displayed share
+consumption and excludes non-displayed trades. It is distinct from the pressure
+indicator and its sampled history. See [order-flow measurements](visualizer.md#order-flow-measurements)
+for event semantics, interval boundaries, backward timestamps, and limitations.

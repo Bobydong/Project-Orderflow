@@ -6,7 +6,7 @@ Headers in `lib/` and implementations in `src/` use matching module folders:
 
 - `parser/`: framing, field decoding, message types, and the application entry point.
 - `replay/`: order-book state, snapshots, shared playback clock, and producer worker.
-- `analytics/`: snapshot-based pressure calculation and bounded pressure history.
+- `analytics/`: pressure calculation, bounded pressure history, and producer-side order flow.
 - `terminal/`: text previews and the interactive terminal dashboard.
 - `viewer/`: the graphical consumer window and interactive price-level chart.
 
@@ -64,3 +64,8 @@ The pressure-history chart records new consumed snapshots against replay time.
 It retains up to 3,600 samples, supports a following time window, zoom/pan, and
 **Fit retained**, and resets on replay restart. Empty-book readings create gaps.
 See [the history explanation](docs/visualizer.md#pressure-history).
+
+The sidebar also shows added, cancelled, executed, and replacement shares by
+resting side over the last 10 seconds of replay time. These totals are accumulated
+from every committed NVDA update in the producer, independently of display refresh.
+See [the order-flow explanation](docs/visualizer.md#order-flow-measurements).

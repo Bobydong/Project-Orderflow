@@ -114,7 +114,71 @@ This is sampled consumer history, not an event-complete order-flow series. A slo
 consumer can miss intermediate publications, and fast catch-up can span large
 amounts of replay time between samples. Lines connect available readings and do
 not reconstruct missing events. The pressure formula and depth selection remain
-the same as the current indicator; order-flow measurements are a later component.
+the same as the current indicator. Producer-side order flow is measured separately.
+
+## Order-flow measurements
+
+The left sidebar shows **ORDER FLOW / LAST 10s**, with bid and ask share totals
+from every committed NVDA update. This differs from pressure: pressure describes
+resting liquidity now; order flow describes changes during an interval.
+
+| ITCH message | Measurement |
+|---|---|
+| A / F | Add the message's displayed shares to `added` on its resting side. |
+| E / C | Add the executed quantity to `executed` on the original order's resting side. |
+| X | Add the cancelled quantity to `cancelled` on the original side. |
+| D | Add all remaining shares of the deleted order to `cancelled`. |
+| U | Add the old order's remaining shares to `replacement_removed` and the replacement's new total to `replacement_added`, preserving side. |
+
+Replacements are one event with two legs. They are kept separate from ordinary
+additions and cancellations, even when the price or quantity is unchanged. Removed
+quantities use the old order's **remaining** size after earlier executions/cancels.
+Prices do not weight these share volumes; all NVDA displayed levels are included.
+The sidebar reports shares, not shares per second.
+
+The execution score is:
+
+```text
+(shares executed against asks - shares executed against bids)
+----------------------------------------------------------------
+(shares executed against asks + shares executed against bids)
+```
+
+It ranges from `-1` to `+1`, with positive values meaning more displayed ask-side
+executions. No executions in the window produces **unavailable**. E and C both
+consume displayed shares; C is included even when non-printable or associated with
+a cross. The metric does not reconstruct aggressor identity or total traded
+volume. Non-displayed P trades, Q cross summaries, and broken-trade adjustments
+are outside this displayed-order measurement. This is not a best-quote OFI model.
+
+`OrderFlow` belongs to the producer thread. Dispatch normalizes a decoded event
+while the old reference's side and remaining size are still available. Only after
+the existing `BookReplay` update succeeds is that delta recorded. Other symbols,
+unsupported message bodies, and rejected NVDA updates contribute no flow. The
+producer advances the flow clock on all successfully committed messages, so quiet
+NVDA intervals expire when other feed messages advance replay time.
+
+The exact rolling interval is `(as_of - 10 seconds, as_of]`, with entries at the
+lower boundary expired. At the beginning of a session it covers the available
+history. `as_of` is the maximum committed feed timestamp. A backward timestamp is
+assigned to that watermark for flow accounting; book events remain in file order.
+Waiting for a future event or pausing does not age flow according to wall time.
+Completion/stop retain the final committed-time window. Restart starts a new
+accumulator. The C++ constructor accepts a different positive nanosecond window;
+the current viewer uses the 10-second default.
+
+Only per-event quantity deltas in the active window are retained in a deque, plus
+running window and cumulative totals. Expiration subtracts old deltas without
+rescanning the book. Memory therefore scales with NVDA event activity inside the
+window, not the whole input, and is not a fixed sample-count cap. Arithmetic checks
+reject counter overflow. Cumulative totals remain available in the published
+snapshot even after rolling activity expires.
+
+Each `WorkerSnapshot` owns a copy of both flow totals and its time/window metadata.
+Publication still uses the same immutable latest-pointer channel. Skipping display
+frames cannot lose flow events, unlike inferring flow from pressure history. The
+consumer's widget formats those already-computed totals without access to the live
+book or accumulator. It adds no producer/consumer shared mutable state.
 
 ## Controls
 
@@ -145,10 +209,13 @@ Playback timing is approximate and batched, as in the terminal viewer. A slow ma
 | [pressure_display.hpp](../lib/viewer/pressure_display.hpp), [pressure_display.cpp](../src/viewer/pressure_display.cpp) | Consumer widget, signed pressure bar, and selected-depth totals. |
 | [pressure_history.hpp](../lib/analytics/pressure_history.hpp), [pressure_history.cpp](../src/analytics/pressure_history.cpp) | GUI-independent ring buffer, progress deduplication, replay timestamps, and optional pressure samples. |
 | [pressure_history_chart.hpp](../lib/viewer/pressure_history_chart.hpp), [pressure_history_chart.cpp](../src/viewer/pressure_history_chart.cpp) | Consumer sampling, bounded plotting arrays, replay-time axis, follow/fit controls, and hover details. |
+| [order_flow.hpp](../lib/analytics/order_flow.hpp), [order_flow.cpp](../src/analytics/order_flow.cpp) | Producer-owned rolling/cumulative flow, replay-time expiration, and displayed execution imbalance. |
+| [order_flow_display.hpp](../lib/viewer/order_flow_display.hpp), [order_flow_display.cpp](../src/viewer/order_flow_display.cpp) | Read-only consumer table of bid/ask flow shares. |
 | [ViewerDependencies.cmake](../cmake/ViewerDependencies.cmake) | Pinned graphics dependencies and their build targets. |
 | [replay_worker_tests.cpp](../tests/replay_worker_tests.cpp) | Threaded replay, immutable snapshots, controls, stop/error behavior, and concurrent readers. |
 | [order_book_pressure_tests.cpp](../tests/order_book_pressure_tests.cpp) | Depth selection, extremes, empty/one-sided books, numeric limits, and pressure after actual replay updates. |
 | [pressure_history_tests.cpp](../tests/pressure_history_tests.cpp) | Ring wraparound, capacity bounds, duplicate progress, unavailable values, restart, and snapshot-derived history. |
+| [order_flow_tests.cpp](../tests/order_flow_tests.cpp) | Exact window boundaries, aging, cumulative totals, execution signs, replacements, backward time, and overflow. |
 
 `itch_core` builds the existing framer and decoder once for both applications. `replay_worker` links that core, the passive replay library, the shared clock, and standard C++ thread support. It has no windowing dependency, so its tests run without a graphics context. `itch_viewer` additionally links the GUI libraries.
 
@@ -228,14 +295,38 @@ Exact source revisions and archive hashes are recorded in `cmake/ViewerDependenc
 
 ## Verification
 
-Build and run the six non-graphical project suites:
+Build and run the seven non-graphical project suites:
 
 ```powershell
-cmake --build build-ninja --target book_replay_tests book_replay_updates_tests terminal_display_tests replay_worker_tests order_book_pressure_tests pressure_history_tests
-ctest --test-dir build-ninja --output-on-failure -R '^(nvda_insertions|nvda_order_updates|terminal_display|replay_worker|order_book_pressure|pressure_history)$' --no-tests=error
+cmake --build build-ninja --target book_replay_tests book_replay_updates_tests terminal_display_tests replay_worker_tests order_book_pressure_tests pressure_history_tests order_flow_tests
+ctest --test-dir build-ninja --output-on-failure -R '^(nvda_insertions|nvda_order_updates|terminal_display|replay_worker|order_book_pressure|pressure_history|order_flow)$' --no-tests=error
 ```
 
 The worker checks use small synthetic binary sessions. They cover the full order lifecycle, publication consistency, snapshots remaining unchanged after later events, pause/resume during a market-time gap, stop while paused, missing files, rejected updates, and four concurrent readers.
+
+Flow integration checks also cover both resting sides, non-printable C, remaining
+quantity on replacement/deletion, cross-symbol isolation, rejected executions,
+expiration through unsupported messages, immutable snapshots, and quantities
+remaining consistent while multiple consumers read. The optional full-file check
+reconciles cumulative additions/removals with final live bid/ask shares and checks
+that the flow event count equals the sum of applied A/F/E/C/X/D/U messages.
+
+The order-flow implementation passed all seven project suites and a graphical
+replay check. A full run of `S101819-v50.txt` processed 302,347,067 records and
+counted 511,895 NVDA flow events, matching the existing applied-message counts.
+Its cumulative share accounting was:
+
+| Shares | Bid | Ask |
+|---|---:|---:|
+| Added | 9,510,209 | 8,920,297 |
+| Cancelled/deleted | 8,859,075 | 8,410,608 |
+| Executed | 651,271 | 509,825 |
+| Replacement in | 2,439,044 | 4,037,325 |
+| Replacement out | 2,438,907 | 4,037,189 |
+
+For each side, `added + replacement in - cancelled - executed - replacement out`
+was zero, agreeing with the empty final book. These are cumulative displayed-order
+quantities, rather than the final rolling window or consolidated trade volume.
 
 For an optional full-file producer check without a window:
 
